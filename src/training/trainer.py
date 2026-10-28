@@ -1,0 +1,301 @@
+from contextlib import nullcontext
+import copy
+import csv
+import hashlib
+import json
+import math
+from pathlib import Path
+import random
+import time
+
+import numpy as np
+import torch
+from torch.nn import functional as F
+import yaml
+
+from src.benchmarks import make_dataset
+from src.benchmarks.graph_reachability import collate
+from src.models import ModelConfig, TransformerClassifier
+from .evaluation import evaluate
+from .metrics import flop_estimate, parameter_count, sequence_positions
+
+
+def load_config(path):
+    with open(path) as f:
+        config = yaml.safe_load(f)
+    for key in ('model', 'data', 'training'):
+        if key not in config:
+            raise ValueError(f'Missing {key} configuration')
+    return config
+
+
+def seed_everything(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def runtime(settings):
+    requested = settings.get('device', 'auto')
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu') if requested == 'auto' else torch.device(requested)
+    if device.type == 'cuda' and not torch.cuda.is_available():
+        raise RuntimeError('CUDA requested but unavailable')
+    if device.type not in ('cpu', 'cuda'):
+        raise ValueError('Supported devices are cpu and cuda')
+    torch.set_num_threads(settings.get('cpu_threads', 2))
+    if device.type == 'cuda':
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        amp_context = lambda: torch.autocast(device_type='cuda', dtype=dtype)
+        scaler = torch.amp.GradScaler('cuda', enabled=dtype == torch.float16)
+        precision = str(dtype).split('.')[-1]
+    else:
+        amp_context, scaler, precision = nullcontext, torch.amp.GradScaler('cpu', enabled=False), 'float32'
+    return device, amp_context, scaler, precision
+
+
+def sync(device):
+    if device.type == 'cuda':
+        torch.cuda.synchronize(device)
+
+
+def write_json(path, value):
+    Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
+
+
+def write_history(path, rows):
+    if rows:
+        with open(path, 'w', newline='') as f:
+            fields = list(dict.fromkeys(key for row in rows for key in row))
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+
+
+def dataset_digest(dataset):
+    digest = hashlib.sha256()
+    for item in dataset:
+        digest.update(item['tokens'].numpy().tobytes())
+        digest.update(str(item['label']).encode())
+    return digest.hexdigest()
+
+
+def training_examples(dataset, indices, step, batch_size, seed):
+    """Shared by training and diagnostic replay; step is zero based."""
+    if getattr(dataset.config, 'training_augmentation', False):
+        return [dataset.sample_training(index, (seed + 1) * 1000000007 + step * batch_size + offset)
+                for offset, index in enumerate(indices)]
+    return [dataset[index] for index in indices]
+
+
+def train(config, output, resume=None, stop_after=None):
+    """stop_after supports exact interrupted-run verification without changing schedule."""
+    config = copy.deepcopy(config)
+    checkpoint = torch.load(resume, map_location='cpu', weights_only=False) if resume else None
+    config['model'].setdefault('shift_init',
+                              checkpoint['config']['model'].get('shift_init', 'learned')
+                              if checkpoint is not None else 'copy')
+    t = config['training']
+    if t.get('steps', 1000) < 1 or t.get('batch_size', 32) < 1 or t.get('eval_every', 100) < 1:
+        raise ValueError('steps, batch_size and eval_every must be positive')
+    if t.get('max_train_flops', math.inf) <= 0:
+        raise ValueError('max_train_flops must be positive')
+    seed = t.get('seed', 0)
+    seed_everything(seed)
+    device, amp_context, scaler, precision = runtime(t)
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    if (output / 'last.pt').exists() and resume is None:
+        raise FileExistsError(f'{output} already contains a run; use --resume or a new output')
+    datasets = {split: make_dataset(config['data'], split) for split in ('train', 'validation')}
+    model = TransformerClassifier(ModelConfig(**config['model']), datasets['train'].vocab_size,
+                                  datasets['train'].num_classes,
+                                  getattr(datasets['train'], 'token_factors', None)).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=t.get('lr', 3e-4),
+                                  weight_decay=t.get('weight_decay', 0.01))
+    batch_size = t.get('batch_size', 32)
+    cost = flop_estimate(model, batch_size, config['data'].get('sequence_length', 128))
+    step_flops = cost['train_flops_estimate']
+    steps = t.get('steps', 1000)
+    if 'max_train_flops' in t:
+        steps = min(steps, int(t['max_train_flops'] // step_flops))
+    if steps < 1:
+        raise ValueError('Compute budget is smaller than one training step')
+    warmup = t.get('warmup_steps', 50)
+    def schedule(step):
+        if step < warmup:
+            return (step + 1) / max(1, warmup)
+        progress = min(1.0, (step - warmup) / max(1, steps - warmup - 1))
+        return 0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, schedule)
+    generator = torch.Generator().manual_seed(seed + 1234567)
+    fingerprints = {s: dataset_digest(d) for s, d in datasets.items()}
+    state = {'step': 0, 'best_validation_accuracy': -1.0, 'history': [],
+             'training_seconds': 0.0, 'flops_estimate': 0, 'examples_seen': 0,
+             'loss_sum': 0.0, 'loss_count': 0, 'gpu_seconds': 0.0, 'peak_vram_bytes': 0,
+             'train_correct': 0, 'train_count': 0}
+    if resume:
+        saved_config = copy.deepcopy(checkpoint['config'])
+        saved_config['model'].setdefault('shift_init', 'learned')
+        if saved_config != config or checkpoint['fingerprints'] != fingerprints:
+            raise ValueError('Resume requires identical config and datasets')
+        if checkpoint['precision'] != precision:
+            raise ValueError('Exact resume requires the same precision/device type')
+        model.load_state_dict(checkpoint['model'])
+        optimizer.load_state_dict(checkpoint['optimizer'])
+        scheduler.load_state_dict(checkpoint['scheduler'])
+        scaler.load_state_dict(checkpoint['scaler'])
+        generator.set_state(checkpoint['sampler_rng'])
+        torch.set_rng_state(checkpoint['torch_rng'])
+        random.setstate(checkpoint['python_rng'])
+        np.random.set_state(checkpoint['numpy_rng'])
+        if device.type == 'cuda':
+            torch.cuda.set_rng_state_all(checkpoint['cuda_rng'])
+        state = checkpoint['state']
+        state.setdefault('train_correct', 0)
+        state.setdefault('train_count', 0)
+        # Carry the selected checkpoint when resuming into a different directory.
+        best_source = Path(resume).parent / 'best.pt'
+        if not (output / 'best.pt').exists() and best_source.exists():
+            import shutil
+            shutil.copyfile(best_source, output / 'best.pt')
+    (output / 'config.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
+    hardware = {'device': str(device), 'precision': precision, 'torch': torch.__version__,
+                'name': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'CPU',
+                'parameters': parameter_count(model), 'fingerprints': fingerprints,
+                'sequence_positions': sequence_positions(model, config['data'].get('sequence_length', 128)),
+                'step_cost': cost, 'planned_steps': steps,
+                'flop_method': 'dense matmul algorithmic estimate; backward=2*forward; not measured hardware FLOPs'}
+    write_json(output / 'run.json', hardware)
+    augmented = getattr(datasets['train'].config, 'training_augmentation', False)
+    print(f"task={config['data'].get('task', 'graph')} train={len(datasets['train'])} "
+          f"validation={len(datasets['validation'])} chance={1 / datasets['train'].num_classes:.3f} "
+          f"augmentation={'query+edge_order' if augmented else 'off'} "
+          f"shift_init={model.config.shift_init} "
+          f"device={device} precision={precision}", flush=True)
+    if device.type == 'cuda':
+        torch.cuda.reset_peak_memory_stats(device)
+
+    def save(path):
+        value = {'config': config, 'model': model.state_dict(), 'optimizer': optimizer.state_dict(),
+                 'scheduler': scheduler.state_dict(), 'scaler': scaler.state_dict(),
+                 'state': state, 'fingerprints': fingerprints, 'precision': precision,
+                 'sampler_rng': generator.get_state(), 'torch_rng': torch.get_rng_state(),
+                 'python_rng': random.getstate(), 'numpy_rng': np.random.get_state(),
+                 'cuda_rng': torch.cuda.get_rng_state_all() if device.type == 'cuda' else None}
+        temp = path.with_suffix('.tmp')
+        torch.save(value, temp)
+        temp.replace(path)
+
+    limit = min(steps, stop_after) if stop_after is not None else steps
+    for step in range(state['step'], limit):
+        model.train()
+        sync(device)
+        started = time.perf_counter()
+        if device.type == 'cuda':
+            gpu_start, gpu_end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            gpu_start.record()
+        indices = torch.randint(len(datasets['train']), (batch_size,), generator=generator).tolist()
+        examples = training_examples(datasets['train'], indices, step, batch_size, seed)
+        tokens, targets, _ = collate(examples)
+        tokens, targets = tokens.to(device), targets.to(device)
+        optimizer.zero_grad(set_to_none=True)
+        with amp_context():
+            logits = model(tokens)
+            loss = F.cross_entropy(logits.float(), targets)
+        if not torch.isfinite(loss):
+            raise FloatingPointError(f'Nonfinite loss at step {step + 1}')
+        scaler.scale(loss).backward()
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), t.get('grad_clip', 1.0),
+                                       error_if_nonfinite=not scaler.is_enabled())
+        previous_scale = scaler.get_scale()
+        scaler.step(optimizer)
+        scaler.update()
+        if scaler.get_scale() >= previous_scale:
+            scheduler.step()
+        if device.type == 'cuda':
+            gpu_end.record()
+        sync(device)
+        state['training_seconds'] += time.perf_counter() - started
+        if device.type == 'cuda':
+            state['gpu_seconds'] += gpu_start.elapsed_time(gpu_end) / 1000
+            state['peak_vram_bytes'] = max(state['peak_vram_bytes'], torch.cuda.max_memory_allocated(device))
+        state['step'] = step + 1
+        state['flops_estimate'] += step_flops
+        state['examples_seen'] += batch_size
+        state['loss_sum'] += loss.item()
+        state['loss_count'] += 1
+        state['train_correct'] += (logits.detach().argmax(-1) == targets).sum().item()
+        state['train_count'] += targets.numel()
+        if state['step'] % t.get('eval_every', 100) == 0 or state['step'] == steps:
+            metrics, _ = evaluate(model, datasets['validation'], device, batch_size, amp_context)
+            improved = metrics['accuracy'] > state['best_validation_accuracy']
+            state['best_validation_accuracy'] = max(state['best_validation_accuracy'], metrics['accuracy'])
+            row = {'step': state['step'], 'train_loss': state['loss_sum'] / state['loss_count'],
+                   'train_accuracy': state['train_correct'] / state['train_count'],
+                   'validation_loss': metrics['loss'], 'validation_accuracy': metrics['accuracy'],
+                   'lr': optimizer.param_groups[0]['lr'], 'train_flops_estimate': state['flops_estimate'],
+                   'training_seconds': state['training_seconds'],
+                   'gpu_seconds': state['gpu_seconds'] if device.type == 'cuda' else None,
+                   'examples_per_second': state['examples_seen'] / state['training_seconds'],
+                   'peak_vram_bytes': state['peak_vram_bytes'] if device.type == 'cuda' else None}
+            state['history'].append(row)
+            state['loss_sum'], state['loss_count'] = 0.0, 0
+            state['train_correct'], state['train_count'] = 0, 0
+            write_history(output / 'history.csv', state['history'])
+            print(f"step={step + 1} train_loss={row['train_loss']:.4f} "
+                  f"train_acc={row['train_accuracy']:.3f} val_loss={metrics['loss']:.4f} "
+                  f"val_acc={metrics['accuracy']:.3f} "
+                  f"best_val={state['best_validation_accuracy']:.3f}", flush=True)
+            if improved:
+                save(output / 'best.pt')
+        if state['step'] % t.get('checkpoint_every', t.get('eval_every', 100)) == 0 or state['step'] == limit:
+            save(output / 'last.pt')
+    write_history(output / 'history.csv', state['history'])
+    hardware.update(completed_steps=state['step'], train_flops_estimate=state['flops_estimate'],
+                    training_seconds=state['training_seconds'],
+                    examples_per_second=state['examples_seen'] / max(state['training_seconds'], 1e-9),
+                    gpu_seconds=state.get('gpu_seconds') if device.type == 'cuda' else None,
+                    peak_vram_bytes=state.get('peak_vram_bytes') if device.type == 'cuda' else None)
+    write_json(output / 'run.json', hardware)
+    return state
+
+
+def evaluate_checkpoint(checkpoint_path, split='test', data_overrides=None, output=None):
+    checkpoint_path = Path(checkpoint_path)
+    checkpoint = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
+    config = copy.deepcopy(checkpoint['config'])
+    if data_overrides:
+        config['data'].update(data_overrides)
+    device, amp_context, _, _ = runtime(config['training'])
+    dataset = make_dataset(config['data'], split)
+    model = TransformerClassifier(ModelConfig.from_checkpoint(config['model']), dataset.vocab_size, dataset.num_classes,
+                                  getattr(dataset, 'token_factors', None)).to(device)
+    model.load_state_dict(checkpoint['model'])
+    metrics, records = evaluate(model, dataset, device, config['training'].get('batch_size', 32), amp_context)
+    # Validation selection does not refund the compute used to finish the run.
+    consumed = checkpoint['state']
+    last_path = checkpoint_path.parent / 'last.pt'
+    if checkpoint_path.name == 'best.pt' and last_path.exists():
+        last = torch.load(last_path, map_location='cpu', weights_only=False)
+        last_config, selected_config = copy.deepcopy(last['config']), copy.deepcopy(checkpoint['config'])
+        for saved_config in (last_config, selected_config):
+            saved_config['model'].setdefault('shift_init', 'learned')
+        if last_config == selected_config and last['fingerprints'] == checkpoint['fingerprints']:
+            consumed = last['state']
+    result = {'architecture': config['model']['architecture'], 'seed': config['training'].get('seed', 0),
+              'shift_init': model.config.shift_init,
+              'n_layers': model.config.n_layers, 'parameters': parameter_count(model),
+              'step': consumed['step'], 'checkpoint_step': checkpoint['state']['step'],
+              'train_flops_estimate': consumed['flops_estimate'],
+              'checkpoint_flops_estimate': checkpoint['state']['flops_estimate'],
+              'training_seconds': consumed['training_seconds'],
+              'examples_per_second': consumed['examples_seen'] / max(consumed['training_seconds'], 1e-9),
+              'split': split, 'dataset_fingerprint': dataset_digest(dataset), 'metrics': metrics,
+              'data_overrides': data_overrides or {}}
+    output = Path(output) if output else checkpoint_path.parent / f'{split}.json'
+    write_json(output, result)
+    write_json(output.with_name(output.stem + '_predictions.json'), records)
+    return result

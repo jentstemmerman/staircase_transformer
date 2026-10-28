@@ -1,0 +1,3 @@
+# Multiple serializations of each held-out problem; no checkpoint selection.
+orderings: 4
+order: random

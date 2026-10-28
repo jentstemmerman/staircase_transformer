@@ -1,0 +1,40 @@
+model:
+  architecture: shifted
+  d_model: 256
+  n_heads: 8
+  d_ff: 1024
+  n_layers: 8
+  dropout: 0.0
+  position: rope
+  scratchpad_tokens: 8
+data:
+  task: graph
+  seed: 1729
+  train_size: 128
+  validation_size: 64
+  test_size: 64
+  n_vertices: 32
+  n_edges: 32
+  hops:
+  - 1
+  - 2
+  - 4
+  - 6
+  - 8
+  - 10
+  - 12
+  sequence_length: 128
+  order: random
+  orderings: 1
+training:
+  seed: 0
+  device: cuda
+  cpu_threads: 2
+  steps: 2
+  batch_size: 32
+  lr: 0.0003
+  warmup_steps: 0
+  eval_every: 1
+  checkpoint_every: 1
+  weight_decay: 0.01
+  grad_clip: 1.0

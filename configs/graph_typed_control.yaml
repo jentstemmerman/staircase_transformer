@@ -1,0 +1,39 @@
+# Exploratory diagnostic; not a validated learning configuration. See LEARNING_DIAGNOSTICS.md.
+model:
+  architecture: shifted
+  d_model: 32
+  n_heads: 4
+  d_ff: 64
+  n_layers: 3
+  dropout: 0.0
+  position: rope
+  scratchpad_tokens: 3
+data:
+  task: graph
+  seed: 1729
+  train_size: 512
+  validation_size: 128
+  test_size: 128
+  n_vertices: 8
+  n_edges: 2
+  hops:
+  - 1
+  sequence_length: 12
+  order: random
+  orderings: 1
+  family: random
+  training_augmentation: true
+  edge_markers: false
+  typed_vertices: true
+training:
+  seed: 0
+  device: auto
+  cpu_threads: 1
+  steps: 2000
+  batch_size: 32
+  lr: 0.001
+  warmup_steps: 30
+  eval_every: 100
+  checkpoint_every: 100
+  weight_decay: 0.01
+  grad_clip: 1.0

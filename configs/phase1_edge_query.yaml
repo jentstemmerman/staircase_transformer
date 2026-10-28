@@ -1,0 +1,38 @@
+# Exploratory query-type-tag variant; not an established learning fix.
+model:
+  architecture: shifted
+  d_model: 64
+  n_heads: 4
+  d_ff: 128
+  n_layers: 4
+  dropout: 0.0
+  position: rope
+  scratchpad_tokens: 4
+data:
+  task: graph
+  seed: 1729
+  train_size: 1024
+  validation_size: 128
+  test_size: 128
+  n_vertices: 8
+  n_edges: 8
+  hops:
+  - 1
+  sequence_length: 10
+  order: random
+  orderings: 1
+  training_augmentation: true
+  edge_tokens: true
+  query_tag: true
+training:
+  seed: 0
+  device: auto
+  cpu_threads: 1
+  steps: 1500
+  batch_size: 32
+  lr: 0.001
+  warmup_steps: 30
+  eval_every: 100
+  checkpoint_every: 100
+  weight_decay: 0.01
+  grad_clip: 1.0

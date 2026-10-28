@@ -1,0 +1,10 @@
+# Explicit opt-in grid. Run only after repeatable validation advantages.
+base_config: configs/baseline.yaml
+grid:
+  n_layers: [4, 8, 16, 24]
+  sequence_length: [128, 256]
+  d_model: [128, 256, 384]
+architectures: [causal, scratchpad, shifted, bidirectional]
+seeds: [0, 1, 2]
+# For length 64, set n_vertices=n_edges=24 (51 serialized tokens) and hops <= 11.
+# The baseline's 32 edges require 67 tokens and cannot fit a length-64 context.

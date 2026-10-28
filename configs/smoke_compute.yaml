@@ -1,0 +1,36 @@
+model:
+  architecture: shifted
+  d_model: 32
+  n_heads: 4
+  d_ff: 64
+  n_layers: 3
+  dropout: 0.0
+  position: rope
+  scratchpad_tokens: 3
+data:
+  task: graph
+  seed: 1729
+  train_size: 128
+  validation_size: 64
+  test_size: 64
+  n_vertices: 8
+  n_edges: 8
+  hops:
+  - 1
+  - 2
+  sequence_length: 20
+  order: random
+  orderings: 1
+training:
+  seed: 0
+  device: auto
+  cpu_threads: 2
+  steps: 100
+  batch_size: 16
+  lr: 0.001
+  warmup_steps: 5
+  eval_every: 10
+  checkpoint_every: 10
+  weight_decay: 0.01
+  grad_clip: 1.0
+  max_train_flops: 2182594560
