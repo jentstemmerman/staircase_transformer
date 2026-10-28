@@ -1,0 +1,38 @@
+# Larger one-hop comparison: 8x training data and 4x steps.
+# Twelve vertices provide enough unique graphs for disjoint larger splits.
+model:
+  architecture: shifted
+  d_model: 64
+  n_heads: 4
+  d_ff: 128
+  n_layers: 4
+  dropout: 0.0
+  position: rope
+  shift_init: copy
+  scratchpad_tokens: 4
+data:
+  task: graph
+  seed: 1729
+  train_size: 8192
+  validation_size: 1024
+  test_size: 2048
+  n_vertices: 12
+  n_edges: 12
+  hops: [1]
+  sequence_length: 14
+  order: random
+  orderings: 1
+  training_augmentation: true
+  edge_tokens: true
+training:
+  seed: 0
+  device: cuda
+  cpu_threads: 1
+  steps: 6000
+  batch_size: 32
+  lr: 0.001
+  warmup_steps: 120
+  eval_every: 250
+  checkpoint_every: 1000
+  weight_decay: 0.01
+  grad_clip: 1.0

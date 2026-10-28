@@ -167,7 +167,8 @@ python3 -m src.analysis.information_flow --architecture shifted \
 
 It also writes PNG dependency plots. At initialization, a perturbation of original
 slot j can first affect slot `max(0, j - block_index)` after that SCT block (zero
-based, unit shifts). The inserted state has no input context before its next block.
+based, unit shifts). With copy insertion, the appended state already inherits
+the preceding rightmost output; learned insertion starts from an input-free parameter.
 This diagnostic demonstrates a computational path, not retained information or
 successful reasoning. Representation probes are a future experiment.
 
@@ -211,6 +212,26 @@ Evaluation JSON also includes per-label accuracies, prediction counts, and a
 confusion matrix (rows = true labels, columns = predicted labels), which expose
 constant predictions at the chance rate. Plotting additionally writes `loss.png`
 and `training_accuracy.png` when the corresponding data is available.
+
+### Larger copy-based comparison
+
+```bash
+python3 benchmark.py compare \
+  --config configs/phase1_edge_tokens_large.yaml \
+  --output results/edge_tokens_copy_large \
+  --architectures causal shifted --seeds 0 1 2 --evaluate-test
+```
+
+This CUDA configuration uses 8,192 base training examples on 4,096 graphs,
+1,024 validation examples, 2,048 test examples, and 6,000 training steps per
+architecture/seed. It retains width 64, four blocks, batch size 32, augmented
+queries/edge ordering, factorized edge tokens, and one-hop queries. SCT explicitly
+uses `shift_init: copy`. Best checkpoints are selected by validation accuracy.
+The graph size increases from 8 to 12 vertices/edges (14 input slots), since the
+original two-four-cycle family has too few distinct graphs for the larger splits.
+This changes graph size as well as data and training budgets; compare architectures
+within this setting rather than attributing differences from the smaller run
+solely to additional training or data. This remains a restricted one-hop task.
 
 ## Benchmark families
 
