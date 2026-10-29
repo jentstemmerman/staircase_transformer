@@ -89,14 +89,34 @@ def training_examples(dataset, indices, step, batch_size, seed):
     return [dataset[index] for index in indices]
 
 
-def train(config, output, resume=None, stop_after=None):
-    """stop_after supports exact interrupted-run verification without changing schedule."""
+def train(config, output, resume=None, stop_after=None, extend_to=None):
+    """Resume exactly, or explicitly extend a completed run at its terminal LR.
+
+    stop_after interrupts without changing the planned budget or schedule.
+    extend_to increases the total budget while retaining the original schedule
+    duration, optimizer state, and sampling/RNG streams.
+    """
     config = copy.deepcopy(config)
     checkpoint = torch.load(resume, map_location='cpu', weights_only=False) if resume else None
     config['model'].setdefault('shift_init',
                               checkpoint['config']['model'].get('shift_init', 'learned')
                               if checkpoint is not None else 'copy')
+    config['model'].setdefault('readout',
+                              checkpoint['config']['model'].get('readout', 'last')
+                              if checkpoint is not None else 'last')
+    config['model'].setdefault('readout_init',
+                              checkpoint['config']['model'].get('readout_init', 'random')
+                              if checkpoint is not None else 'random')
     t = config['training']
+    if extend_to is not None:
+        if checkpoint is None:
+            raise ValueError('Extending training requires a completed resume checkpoint')
+        previous_steps = checkpoint['config']['training'].get('steps', 1000)
+        if (extend_to <= previous_steps or checkpoint['state']['step'] != previous_steps
+                or t.get('steps', 1000) != previous_steps):
+            raise ValueError('Extension requires a completed budget and a larger total step count')
+        t['steps'] = extend_to
+        t['schedule_steps'] = checkpoint['config']['training'].get('schedule_steps', previous_steps)
     if t.get('steps', 1000) < 1 or t.get('batch_size', 32) < 1 or t.get('eval_every', 100) < 1:
         raise ValueError('steps, batch_size and eval_every must be positive')
     if t.get('max_train_flops', math.inf) <= 0:
@@ -109,7 +129,7 @@ def train(config, output, resume=None, stop_after=None):
     if (output / 'last.pt').exists() and resume is None:
         raise FileExistsError(f'{output} already contains a run; use --resume or a new output')
     datasets = {split: make_dataset(config['data'], split) for split in ('train', 'validation')}
-    model = TransformerClassifier(ModelConfig(**config['model']), datasets['train'].vocab_size,
+    model = TransformerClassifier.from_config(ModelConfig(**config['model']), datasets['train'].vocab_size,
                                   datasets['train'].num_classes,
                                   getattr(datasets['train'], 'token_factors', None)).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=t.get('lr', 3e-4),
@@ -122,11 +142,16 @@ def train(config, output, resume=None, stop_after=None):
         steps = min(steps, int(t['max_train_flops'] // step_flops))
     if steps < 1:
         raise ValueError('Compute budget is smaller than one training step')
+    if extend_to is not None and steps != extend_to:
+        raise ValueError('Compute budget does not permit the requested extension')
+    schedule_steps = t.get('schedule_steps', steps)
+    if schedule_steps < 1:
+        raise ValueError('schedule_steps must be positive')
     warmup = t.get('warmup_steps', 50)
     def schedule(step):
         if step < warmup:
             return (step + 1) / max(1, warmup)
-        progress = min(1.0, (step - warmup) / max(1, steps - warmup - 1))
+        progress = min(1.0, (step - warmup) / max(1, schedule_steps - warmup - 1))
         return 0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress))
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, schedule)
     generator = torch.Generator().manual_seed(seed + 1234567)
@@ -138,6 +163,11 @@ def train(config, output, resume=None, stop_after=None):
     if resume:
         saved_config = copy.deepcopy(checkpoint['config'])
         saved_config['model'].setdefault('shift_init', 'learned')
+        saved_config['model'].setdefault('readout', 'last')
+        saved_config['model'].setdefault('readout_init', 'random')
+        if extend_to is not None:
+            saved_config['training']['steps'] = extend_to
+            saved_config['training'].setdefault('schedule_steps', previous_steps)
         if saved_config != config or checkpoint['fingerprints'] != fingerprints:
             raise ValueError('Resume requires identical config and datasets')
         if checkpoint['precision'] != precision:
@@ -173,6 +203,8 @@ def train(config, output, resume=None, stop_after=None):
           f"validation={len(datasets['validation'])} chance={1 / datasets['train'].num_classes:.3f} "
           f"augmentation={'query+edge_order' if augmented else 'off'} "
           f"shift_init={model.config.shift_init} "
+          f"readout={model.config.readout} "
+          f"readout_init={model.config.readout_init} "
           f"device={device} precision={precision}", flush=True)
     if device.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(device)
@@ -271,7 +303,7 @@ def evaluate_checkpoint(checkpoint_path, split='test', data_overrides=None, outp
         config['data'].update(data_overrides)
     device, amp_context, _, _ = runtime(config['training'])
     dataset = make_dataset(config['data'], split)
-    model = TransformerClassifier(ModelConfig.from_checkpoint(config['model']), dataset.vocab_size, dataset.num_classes,
+    model = TransformerClassifier.from_config(ModelConfig.from_checkpoint(config['model']), dataset.vocab_size, dataset.num_classes,
                                   getattr(dataset, 'token_factors', None)).to(device)
     model.load_state_dict(checkpoint['model'])
     metrics, records = evaluate(model, dataset, device, config['training'].get('batch_size', 32), amp_context)
@@ -283,10 +315,14 @@ def evaluate_checkpoint(checkpoint_path, split='test', data_overrides=None, outp
         last_config, selected_config = copy.deepcopy(last['config']), copy.deepcopy(checkpoint['config'])
         for saved_config in (last_config, selected_config):
             saved_config['model'].setdefault('shift_init', 'learned')
+            saved_config['model'].setdefault('readout', 'last')
+            saved_config['model'].setdefault('readout_init', 'random')
         if last_config == selected_config and last['fingerprints'] == checkpoint['fingerprints']:
             consumed = last['state']
     result = {'architecture': config['model']['architecture'], 'seed': config['training'].get('seed', 0),
               'shift_init': model.config.shift_init,
+              'readout': model.config.readout,
+              'readout_init': model.config.readout_init,
               'n_layers': model.config.n_layers, 'parameters': parameter_count(model),
               'step': consumed['step'], 'checkpoint_step': checkpoint['state']['step'],
               'train_flops_estimate': consumed['flops_estimate'],

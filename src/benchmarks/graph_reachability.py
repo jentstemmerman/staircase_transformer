@@ -56,6 +56,7 @@ class GraphConfig:
     typed_vertices: bool = False
     edge_tokens: bool = False
     query_tag: bool = False
+    max_generation_attempts: int | None = None
 
 
 class GraphReachability(Dataset):
@@ -91,6 +92,11 @@ class GraphReachability(Dataset):
         size = getattr(c, split + '_size')
         if size < 2 or size % 2 or c.orderings < 1:
             raise ValueError('Split sizes must be positive even numbers, orderings >= 1')
+        attempt_limit = c.max_generation_attempts
+        if attempt_limit is None:
+            attempt_limit = max(10000, size * 1000)
+        if attempt_limit < 1:
+            raise ValueError('max_generation_attempts must be positive')
         # PAD=0, QUERY=1; optional EDGE=2, then vertex IDs.
         self.vertex_offset = 3 if c.edge_markers else 2
         self.vocab_size = c.n_vertices * (2 if c.typed_vertices else 1) + self.vertex_offset
@@ -117,8 +123,10 @@ class GraphReachability(Dataset):
         attempts = 0
         while len(self.examples) < size * c.orderings:
             attempts += 1
-            if attempts > max(10000, size * 1000):
-                raise ValueError('Cannot generate requested unique graphs/hops; reduce density or size')
+            if attempts > attempt_limit:
+                raise ValueError(f'Cannot generate requested unique graphs/hops: '
+                                 f'{len(self.examples)}/{size * c.orderings} examples after '
+                                 f'{attempt_limit} attempts in {split}')
             hop = c.hops[(len(self.examples) // (2 * c.orderings)) % len(c.hops)]
             if c.family == 'paired_components':
                 template = [(i, (i + 1) % m) for i in range(m)]

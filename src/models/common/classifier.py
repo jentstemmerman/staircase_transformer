@@ -1,0 +1,83 @@
+"""Task-specific classifier that contains and calls a transformer backbone."""
+
+from collections import OrderedDict
+
+import torch
+from torch import nn
+
+from .base import Transformer
+from .factory import build_transformer
+
+
+def make_classifier(width, num_classes, num_slots, initialization):
+    """Optionally embed the standard last-slot head in a wider linear head.
+
+    To match the last-slot CPU RNG stream, construct on CPU before device
+    placement, as the trainer does. This helper follows the default device and
+    only preserves CPU RNG state; it does not enforce CPU construction.
+    """
+    if initialization not in ('random', 'last_slot'):
+        raise ValueError('readout_init must be random or last_slot')
+    if initialization == 'random' or num_slots == 1:
+        return nn.Linear(width * num_slots, num_classes)
+    last = nn.Linear(width, num_classes)
+    with torch.random.fork_rng(devices=[]):
+        classifier = nn.Linear(width * num_slots, num_classes)
+    with torch.no_grad():
+        classifier.weight.zero_()
+        classifier.weight[:, -width:].copy_(last.weight)
+        classifier.bias.copy_(last.bias)
+    return classifier
+
+
+class TransformerClassifier(nn.Module):
+    """Normalize backbone features, concatenate their slots, and predict logits."""
+
+    def __init__(self, transformer, num_classes):
+        super().__init__()
+        if not isinstance(transformer, Transformer):
+            raise TypeError('transformer must be a Transformer backbone')
+        self.transformer = transformer
+        c = transformer.config
+        self.final_norm = nn.LayerNorm(c.d_model)
+        self.classifier = make_classifier(c.d_model, num_classes,
+                                          transformer.readout_slots.num_slots, c.readout_init)
+
+    @classmethod
+    def from_config(cls, config, vocab_size, num_classes, token_factors=None):
+        return cls(build_transformer(config, vocab_size, token_factors), num_classes)
+
+    @property
+    def config(self):
+        return self.transformer.config
+
+    @property
+    def vocab_size(self):
+        return self.transformer.vocab_size
+
+    def specification(self):
+        return self.transformer.specification()
+
+    def forward(self, tokens, trace=False):
+        result = self.transformer(tokens, trace=trace)
+        features, history = result if trace else (result, None)
+        logits = self.classifier(self.final_norm(features).flatten(1))
+        return (logits, history) if trace else logits
+
+    def load_state_dict(self, state_dict, strict=True, assign=False):
+        # Historical checkpoints kept backbone weights beside the head. Migrate
+        # those names on load; new checkpoints reflect the module composition.
+        if not any(key.startswith('transformer.') for key in state_dict):
+            def migrate(key):
+                return key if key.startswith(('final_norm.', 'classifier.')) else 'transformer.' + key
+
+            converted = OrderedDict((migrate(key), value) for key, value in state_dict.items())
+            if hasattr(state_dict, '_metadata'):
+                converted._metadata = {'': state_dict._metadata.get('', {}),
+                                       'transformer': state_dict._metadata.get('', {})}
+                for key, value in state_dict._metadata.items():
+                    if key:
+                        converted._metadata[key if key in ('final_norm', 'classifier')
+                                            else 'transformer.' + key] = value
+            state_dict = converted
+        return super().load_state_dict(state_dict, strict=strict, assign=assign)

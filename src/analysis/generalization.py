@@ -279,12 +279,14 @@ def diagnose_checkpoint(checkpoint_path, output=None, max_examples=128, seed=424
     if device_override is not None:
         config['training']['device'] = device_override
     device, amp_context, _, precision = runtime(config['training'])
-    model = TransformerClassifier(ModelConfig.from_checkpoint(config['model']), training.vocab_size, training.num_classes,
+    model = TransformerClassifier.from_config(ModelConfig.from_checkpoint(config['model']), training.vocab_size, training.num_classes,
                                   training.token_factors).to(device)
     model.load_state_dict(checkpoint['model'])
     result = {'schema_version': 1, 'checkpoint': str(checkpoint_path.resolve()),
               'checkpoint_step': checkpoint['state']['step'], 'architecture': model.config.architecture,
               'shift_init': model.config.shift_init,
+              'readout': model.config.readout,
+              'readout_init': model.config.readout_init,
               'training_seed': config['training'].get('seed', 0), 'diagnostic_seed': seed,
               'heldout_split': heldout_split, 'device': str(device), 'precision': precision,
               'training_augmentation': training.config.training_augmentation,

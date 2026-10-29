@@ -1,0 +1,41 @@
+# Separate single-hop tasks 1..8; increased attempt cap preserves acceptance rules.
+model:
+  architecture: shifted
+  d_model: 64
+  n_heads: 4
+  d_ff: 128
+  n_layers: 4
+  dropout: 0.0
+  position: rope
+  scratchpad_tokens: 4
+  shift_init: copy
+  readout_init: last_slot
+data:
+  task: graph
+  seed: 1729
+  train_size: 4096
+  validation_size: 512
+  test_size: 512
+  n_vertices: 16
+  n_edges: 24
+  hops:
+  - 1
+  sequence_length: 26
+  order: random
+  orderings: 1
+  training_augmentation: true
+  edge_tokens: true
+  family: random
+  max_generation_attempts: 50000000
+training:
+  seed: 0
+  device: auto
+  cpu_threads: 1
+  steps: 8000
+  batch_size: 32
+  lr: 0.001
+  warmup_steps: 30
+  eval_every: 100
+  checkpoint_every: 100
+  weight_decay: 0.01
+  grad_clip: 1.0

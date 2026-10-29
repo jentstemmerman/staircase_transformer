@@ -20,7 +20,7 @@ def profile(config, output):
     seed_everything(config['training'].get('seed', 0))
     device, amp, scaler, precision = runtime(config['training'])
     data = make_dataset(config['data'], 'train')
-    model = TransformerClassifier(ModelConfig(**config['model']), data.vocab_size, data.num_classes,
+    model = TransformerClassifier.from_config(ModelConfig(**config['model']), data.vocab_size, data.num_classes,
                                   getattr(data, 'token_factors', None)).to(device)
     batch_size = config['training'].get('batch_size', 32)
     tokens, labels, _ = collate([data[i % len(data)] for i in range(batch_size)])

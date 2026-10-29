@@ -5,6 +5,49 @@ pre-norm SDPA block: `causal`, `scratchpad`, `shifted`, and `bidirectional`.
 The initial experiment is graph reachability, with classification generators for
 binary constraints, arithmetic carries, and associative recall.
 
+The three main model variants have separate source packages:
+
+| Source directory | Class | Configuration |
+|---|---|---|
+| `src/models/causal/` | `CausalTransformer` | `architecture: causal`, `readout: last` |
+| `src/models/shifted_last/` | `ShiftedLastTransformer` | `architecture: shifted`, `readout: last` |
+| `src/models/shifted_concat/` | `ShiftedConcatTransformer` | `architecture: shifted`, `readout: concat` |
+
+Each package exports its class from `model.py` and explicitly implements its
+forward pass, attention-mask policy, layer transitions, and readout selection.
+The abstract base in `src/models/common/base.py` only provides configuration,
+embeddings, input validation, and transformer blocks. Shared shift functions in
+`src/models/common/shifted.py` are called explicitly by the two shifted models;
+there is no shifted superclass or automatic readout dispatch in a base class.
+Concatenation and added-slot history live in
+`src/models/shifted_concat/readout.py`. The historical scratchpad and
+bidirectional implementations live in `src/models/baselines/`.
+These classes are transformer backbones:
+they return hidden vectors and have no classification head. A separate
+`TransformerClassifier` contains a backbone as `self.transformer`, calls it, and
+applies LayerNorm, concatenation, and a linear classification head.
+
+Construct a backbone and pass it to the classifier:
+
+```python
+from src.models import ModelConfig, TransformerClassifier
+from src.models.shifted_concat import ShiftedConcatTransformer
+
+config = ModelConfig(architecture='shifted', readout='concat')
+transformer = ShiftedConcatTransformer(config, vocab_size=32)
+classifier = TransformerClassifier(transformer, num_classes=2)
+
+# transformer(tokens): [batch, selected_slots, d_model] hidden vectors
+# classifier(tokens):  [batch, num_classes] prediction scores
+```
+
+For configuration-driven callers, `build_transformer(config, vocab_size, ...)`
+selects the backbone, and `TransformerClassifier.from_config(config, vocab_size,
+num_classes, ...)` builds and wraps it. Scratchpad and bidirectional baselines
+remain available through this factory. Training commands are unchanged. New
+classifier checkpoints prefix backbone weights with `transformer.`; loading
+historical checkpoints migrates their flat parameter names automatically.
+
 **Status:** architecture correctness and CPU training are validated. The initial
 three-seed graph experiments do **not** establish a generalization advantage for
 SCT. See [RESEARCH_REPORT.md](RESEARCH_REPORT.md) and [results/](results/).
@@ -25,7 +68,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 Tests cover shapes, causal masking and future-token Jacobians, copied and learned
-slots, retained-state gradients, final readouts, padding, RoPE, deterministic
+slots, retained-state gradients, last-slot and concatenated readouts (including
+evicted added slots), padding, RoPE, deterministic
 evaluation, information flow, exact dataset labels, balanced degree-matched query
 pairs, split isolation, FLOP budgets, and exact CPU checkpoint resumption with
 dropout. No large experiment is needed for correctness checks.
@@ -127,8 +171,8 @@ the previous rightmost output `Z[:, -1:]` (one copy per added slot). For example
 `[A, B, C, D]` becomes `[B, C, D, D]` with `shift_size: 1`. Copies preserve
 gradients; the new readout inherits the accumulated hidden state directly.
 Retained validity masks shift with their states and appended slots are valid.
-The final block is followed by
-LayerNorm and classification of the rightmost output; there is no final shift.
+There is no shift after the final block. The default `model.readout: last`
+applies LayerNorm and classification to the rightmost final output.
 The input length is constant throughout SCT. New runs default to
 `model.shift_init: copy`, with no learned insertion parameters. To reproduce the
 original architecture, set `model.shift_init: learned`: its scratchpads are
@@ -139,6 +183,83 @@ Old checkpoints without `shift_init` retain their original learned-slot behavior
 when evaluated, diagnosed, or resumed. Resume cannot switch insertion modes;
 use a new output directory to train the copy variant. Historical results in this
 repository used learned insertion and do not measure the copy variant.
+
+### Compare SCT readouts
+
+`model.readout: concat` collects every added slot's final available hidden state,
+applies the same LayerNorm separately to each, concatenates them in insertion
+order, and projects directly to the class logits. It excludes original input
+slots. Surviving added slots are read after the final block. If a deep model
+discards an added slot, its last processed state is saved immediately before
+removal, with gradients preserved. Histories are local to each forward pass.
+
+This readout requires the shifted architecture with at least two layers. Its
+classifier input width is `(n_layers - 1) * shift_size * d_model`; changing depth
+or shift size changes the head dimensions. There are no extra attention blocks
+or intermediate dense layers. With four layers, shift size one, width 64 and
+two classes, concatenation adds 256 classifier parameters over `last`.
+
+Compare both readouts on the augmented edge-token benchmark:
+
+```bash
+python3 benchmark.py compare \
+  --config configs/phase1_edge_tokens.yaml \
+  --output results/edge_tokens_readouts \
+  --architectures shifted \
+  --readouts last concat \
+  --seeds 0 1 2 \
+  --evaluate-test
+
+python3 -m src.analysis.plotting --results results/edge_tokens_readouts \
+  --output results/edge_tokens_readouts_plots
+```
+
+Runs are saved as `shifted_last_seed0`, `shifted_concat_seed0`, etc. Training
+examples, sampled index order, backbone initialization and step schedules match
+for each seed; the classification head differs. This is a matched-step comparison,
+not exact parameter or compute matching. Reported parameter counts and estimated
+dense FLOPs include the wider head. Checkpoint selection still uses validation
+accuracy, keeping the earliest tie. `comparison.json` records completed runs and
+mean accuracies with sample standard deviations across seeds; without
+`--evaluate-test`, it reports validation only. Plots label the readout explicitly.
+
+Omitting `--readouts` uses `model.readout` (default `last`) and preserves the old
+run directory names. Old checkpoints without a readout field load as `last`.
+Resume preserves the checkpoint's readout if the config omits it and rejects an
+explicit change of readout. Use a fresh run to compare heads.
+
+To start both heads from the same last-slot function, set
+`model.readout_init: last_slot` (default: `random`). This initializes concatenation
+as `[0, ..., 0, W_last]` with the last-slot head's bias and initialization scale.
+It preserves the random-number state consumed by the standard head, including
+the starting point for dropout. Initial logits and raw backbone gradients agree
+up to floating-point rounding. The trainer then clips the global gradient norm:
+extra head gradients can change the clipping factor, so gradients passed to the
+optimizer need not match even on the first step. Earlier-slot weights receive
+gradients and can learn immediately, so subsequent trajectories can diverge.
+
+```bash
+python3 benchmark.py compare \
+  --config configs/phase1_edge_tokens_matched_readout.yaml \
+  --output results/edge_tokens_readouts_matched_init \
+  --architectures shifted --readouts last concat --seeds 0 1 2 \
+  --evaluate-test
+```
+
+This config keeps the edge-token benchmark and 1,500-step training schedule.
+Existing checkpoints without `readout_init` retain `random` initialization
+metadata. Resume inherits the saved initialization setting when it is omitted.
+
+Audit the first five warmup steps, including global clipping and AdamW:
+
+```bash
+python3 -m src.analysis.readout_audit --device cuda \
+  --output results/readout_path_audit.json
+```
+
+This compares trainable concatenation with a diagnostic control holding earlier
+head slices at zero. It reports differences before and after clipping and after
+optimizer updates. It does not modify the training policy or saved checkpoints.
 
 Readouts are the final input token for causal, final appended scratchpad for
 scratchpad, final rightmost state for SCT, and an appended dedicated readout token

@@ -33,7 +33,8 @@ def plot_results(root, output):
         import hashlib
         tag = hashlib.sha256(signature.encode()).hexdigest()[:6]
         architecture = model['architecture']
-        label = f"{architecture} L{model['n_layers']} {tag}"
+        readout = model.get('readout', 'last')
+        label = f"{architecture}/{readout} L{model['n_layers']} {tag}"
         history_path = path.parent / 'history.csv'
         if history_path.exists():
             history = list(csv.DictReader(history_path.open()))
@@ -48,6 +49,7 @@ def plot_results(root, output):
         if test_path.exists():
             result = json.loads(test_path.read_text())
             rows.append({'run': str(path.parent), 'architecture': architecture,
+                         'readout': readout,
                          'seed': result['seed'], 'layers': model['n_layers'],
                          'parameters': run['parameters'], 'test_accuracy': result['metrics']['accuracy'],
                          'train_flops_estimate': result['train_flops_estimate']})
@@ -57,7 +59,7 @@ def plot_results(root, output):
                           'queried_position': 'queried_position'}.get(key)
                 if metric:
                     series[(metric, label)][float(value)].append(values['accuracy'])
-            series[('transformer_depth', f'{architecture} {tag}')][model['n_layers']].append(result['metrics']['accuracy'])
+            series[('transformer_depth', f'{architecture}/{readout} {tag}')][model['n_layers']].append(result['metrics']['accuracy'])
     axes = {'steps': ('Training steps', 'Validation accuracy'),
             'loss': ('Training steps', 'Cross entropy loss'),
             'training_accuracy': ('Training steps', 'Training batch accuracy'),

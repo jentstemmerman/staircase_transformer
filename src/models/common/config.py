@@ -1,0 +1,27 @@
+"""Shared model configuration and historical checkpoint defaults."""
+
+from dataclasses import dataclass
+
+@dataclass
+class ModelConfig:
+    architecture: str = 'shifted'
+    d_model: int = 256
+    n_heads: int = 8
+    d_ff: int = 1024
+    n_layers: int = 8
+    dropout: float = 0.0
+    position: str = 'none'
+    scratchpad_tokens: int = 8
+    shift_size: int = 1
+    shift_init: str = 'copy'
+    readout: str = 'last'
+    readout_init: str = 'random'
+    shared_scratchpad: bool = False
+    scratchpad_init: str = 'normal'
+
+    @classmethod
+    def from_checkpoint(cls, config):
+        # Checkpoints predating shift_init always inserted learned parameters.
+        return cls(**{'shift_init': 'learned', **config})
+
+

@@ -1,12 +1,12 @@
 """Explicit test evaluation or a predeclared architecture/seed comparison."""
 import argparse
-import copy
 import json
 from pathlib import Path
 
 import yaml
 
-from src.training.trainer import evaluate_checkpoint, load_config, train
+from src.training.trainer import evaluate_checkpoint, load_config
+from src.training.comparison import run_comparison
 from src.analysis.generalization import diagnose_checkpoint
 
 
@@ -18,6 +18,8 @@ if __name__ == '__main__':
     run.add_argument('--output', default='results/comparison')
     run.add_argument('--architectures', nargs='+', default=['causal', 'shifted'])
     run.add_argument('--seeds', nargs='+', type=int, default=[0, 1, 2])
+    run.add_argument('--readouts', nargs='+', choices=['last', 'concat'],
+                     help='Compare readouts; concat requires --architectures shifted')
     run.add_argument('--evaluate-test', action='store_true', help='Evaluate each selected checkpoint once')
     evaluate = sub.add_parser('evaluate')
     evaluate.add_argument('--checkpoint', required=True)
@@ -41,20 +43,4 @@ if __name__ == '__main__':
         print(json.dumps(evaluate_checkpoint(args.checkpoint, args.split, overrides, args.output), indent=2))
     else:
         base = load_config(args.config)
-        for architecture in args.architectures:
-            for seed in args.seeds:
-                config = copy.deepcopy(base)
-                config['model']['architecture'] = architecture
-                config['training']['seed'] = seed
-                output = Path(args.output) / f'{architecture}_seed{seed}'
-                print(f'Training {architecture}, seed {seed}', flush=True)
-                train(config, output)
-                evaluate_checkpoint(output / 'best.pt', 'validation')
-                if args.evaluate_test:
-                    result = evaluate_checkpoint(output / 'best.pt', 'test')
-                    print(f"TEST {architecture} seed={seed} accuracy={result['metrics']['accuracy']:.3f} "
-                          f"loss={result['metrics']['loss']:.4f} "
-                          f"selected_step={result['checkpoint_step']}", flush=True)
-                    for group, metrics in sorted(result['metrics']['groups'].items()):
-                        if group.startswith('hops='):
-                            print(f"  {group} accuracy={metrics['accuracy']:.3f} n={metrics['count']}", flush=True)
+        run_comparison(base, args.output, args.architectures, args.seeds, args.readouts, args.evaluate_test)

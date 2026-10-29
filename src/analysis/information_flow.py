@@ -28,7 +28,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', default='results/information_flow.json')
     args = parser.parse_args()
     torch.manual_seed(0)
-    model = TransformerClassifier(ModelConfig(architecture=args.architecture, d_model=32,
+    model = TransformerClassifier.from_config(ModelConfig(architecture=args.architecture, d_model=32,
                                              n_heads=4, d_ff=64, n_layers=4), 20, 2)
     flow = perturbation_flow(model, torch.tensor([[2, 3, 4, 5, 6, 7]]))
     output = Path(args.output)
