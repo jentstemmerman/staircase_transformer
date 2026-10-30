@@ -18,6 +18,7 @@ from src.benchmarks.graph_reachability import collate
 from src.models import ModelConfig, TransformerClassifier
 from .evaluation import evaluate
 from .metrics import flop_estimate, parameter_count, sequence_positions
+from .sigreg import make_regularizer
 
 
 def load_config(path):
@@ -108,6 +109,7 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
                               checkpoint['config']['model'].get('readout_init', 'random')
                               if checkpoint is not None else 'random')
     t = config['training']
+    regularizer_weight, regularizer = make_regularizer(t.get('regularizer'))
     if extend_to is not None:
         if checkpoint is None:
             raise ValueError('Extending training requires a completed resume checkpoint')
@@ -119,11 +121,17 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
         t['schedule_steps'] = checkpoint['config']['training'].get('schedule_steps', previous_steps)
     if t.get('steps', 1000) < 1 or t.get('batch_size', 32) < 1 or t.get('eval_every', 100) < 1:
         raise ValueError('steps, batch_size and eval_every must be positive')
+    if regularizer is not None and t.get('batch_size', 32) < 2:
+        raise ValueError('Joint SIGReg requires a batch size of at least two')
     if t.get('max_train_flops', math.inf) <= 0:
         raise ValueError('max_train_flops must be positive')
     seed = t.get('seed', 0)
     seed_everything(seed)
     device, amp_context, scaler, precision = runtime(t)
+    regularizer_rng = None
+    if regularizer is not None:
+        regularizer = regularizer.to(device)
+        regularizer_rng = torch.Generator(device=device).manual_seed(seed + 987654321)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     if (output / 'last.pt').exists() and resume is None:
@@ -136,6 +144,12 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
                                   weight_decay=t.get('weight_decay', 0.01))
     batch_size = t.get('batch_size', 32)
     cost = flop_estimate(model, batch_size, config['data'].get('sequence_length', 128))
+    if regularizer is not None:
+        projection_flops = (2 * batch_size * model.transformer.readout_slots.num_slots
+                            * model.config.d_model * regularizer.num_projections)
+        cost['regularizer_projection_forward_flops_estimate'] = projection_flops
+        cost['forward_flops_estimate'] += projection_flops
+        cost['train_flops_estimate'] += 3 * projection_flops
     step_flops = cost['train_flops_estimate']
     steps = t.get('steps', 1000)
     if 'max_train_flops' in t:
@@ -177,6 +191,8 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
         scheduler.load_state_dict(checkpoint['scheduler'])
         scaler.load_state_dict(checkpoint['scaler'])
         generator.set_state(checkpoint['sampler_rng'])
+        if regularizer_rng is not None:
+            regularizer_rng.set_state(checkpoint['regularizer_rng'])
         torch.set_rng_state(checkpoint['torch_rng'])
         random.setstate(checkpoint['python_rng'])
         np.random.set_state(checkpoint['numpy_rng'])
@@ -190,6 +206,9 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
         if not (output / 'best.pt').exists() and best_source.exists():
             import shutil
             shutil.copyfile(best_source, output / 'best.pt')
+    if regularizer is not None:
+        state.setdefault('regularizer_loss_sum', 0.0)
+        state.setdefault('total_loss_sum', 0.0)
     (output / 'config.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
     hardware = {'device': str(device), 'precision': precision, 'torch': torch.__version__,
                 'name': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'CPU',
@@ -197,6 +216,9 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
                 'sequence_positions': sequence_positions(model, config['data'].get('sequence_length', 128)),
                 'step_cost': cost, 'planned_steps': steps,
                 'flop_method': 'dense matmul algorithmic estimate; backward=2*forward; not measured hardware FLOPs'}
+    if regularizer is not None:
+        hardware['regularizer'] = t['regularizer']
+        hardware['flop_method'] += '; includes regularizer projection, excludes trigonometry/reductions'
     write_json(output / 'run.json', hardware)
     augmented = getattr(datasets['train'].config, 'training_augmentation', False)
     print(f"task={config['data'].get('task', 'graph')} train={len(datasets['train'])} "
@@ -216,6 +238,8 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
                  'sampler_rng': generator.get_state(), 'torch_rng': torch.get_rng_state(),
                  'python_rng': random.getstate(), 'numpy_rng': np.random.get_state(),
                  'cuda_rng': torch.cuda.get_rng_state_all() if device.type == 'cuda' else None}
+        if regularizer_rng is not None:
+            value['regularizer_rng'] = regularizer_rng.get_state()
         temp = path.with_suffix('.tmp')
         torch.save(value, temp)
         temp.replace(path)
@@ -234,8 +258,16 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
         tokens, targets = tokens.to(device), targets.to(device)
         optimizer.zero_grad(set_to_none=True)
         with amp_context():
-            logits = model(tokens)
-            loss = F.cross_entropy(logits.float(), targets)
+            if regularizer is None:
+                logits = model(tokens)
+            else:
+                features = model.transformer(tokens)
+                logits = model.classify(features)
+            classification_loss = F.cross_entropy(logits.float(), targets)
+        loss = classification_loss
+        if regularizer is not None:
+            regularizer_loss = regularizer(features, generator=regularizer_rng)
+            loss = loss + regularizer_weight * regularizer_loss
         if not torch.isfinite(loss):
             raise FloatingPointError(f'Nonfinite loss at step {step + 1}')
         scaler.scale(loss).backward()
@@ -257,7 +289,10 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
         state['step'] = step + 1
         state['flops_estimate'] += step_flops
         state['examples_seen'] += batch_size
-        state['loss_sum'] += loss.item()
+        state['loss_sum'] += classification_loss.item()
+        if regularizer is not None:
+            state['regularizer_loss_sum'] += regularizer_loss.item()
+            state['total_loss_sum'] += loss.item()
         state['loss_count'] += 1
         state['train_correct'] += (logits.detach().argmax(-1) == targets).sum().item()
         state['train_count'] += targets.numel()
@@ -273,6 +308,10 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
                    'gpu_seconds': state['gpu_seconds'] if device.type == 'cuda' else None,
                    'examples_per_second': state['examples_seen'] / state['training_seconds'],
                    'peak_vram_bytes': state['peak_vram_bytes'] if device.type == 'cuda' else None}
+            if regularizer is not None:
+                row['regularizer_loss'] = state['regularizer_loss_sum'] / state['loss_count']
+                row['total_train_loss'] = state['total_loss_sum'] / state['loss_count']
+                state['regularizer_loss_sum'], state['total_loss_sum'] = 0.0, 0.0
             state['history'].append(row)
             state['loss_sum'], state['loss_count'] = 0.0, 0
             state['train_correct'], state['train_count'] = 0, 0
@@ -280,7 +319,9 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
             print(f"step={step + 1} train_loss={row['train_loss']:.4f} "
                   f"train_acc={row['train_accuracy']:.3f} val_loss={metrics['loss']:.4f} "
                   f"val_acc={metrics['accuracy']:.3f} "
-                  f"best_val={state['best_validation_accuracy']:.3f}", flush=True)
+                  f"best_val={state['best_validation_accuracy']:.3f}"
+                  + (f" sigreg={row['regularizer_loss']:.4f} total_loss={row['total_train_loss']:.4f}"
+                     if regularizer is not None else ''), flush=True)
             if improved:
                 save(output / 'best.pt')
         if state['step'] % t.get('checkpoint_every', t.get('eval_every', 100)) == 0 or state['step'] == limit:

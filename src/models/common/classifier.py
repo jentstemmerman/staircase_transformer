@@ -58,10 +58,14 @@ class TransformerClassifier(nn.Module):
     def specification(self):
         return self.transformer.specification()
 
+    def classify(self, features):
+        """Apply the task head to raw transformer readout vectors."""
+        return self.classifier(self.final_norm(features).flatten(1))
+
     def forward(self, tokens, trace=False):
         result = self.transformer(tokens, trace=trace)
         features, history = result if trace else (result, None)
-        logits = self.classifier(self.final_norm(features).flatten(1))
+        logits = self.classify(features)
         return (logits, history) if trace else logits
 
     def load_state_dict(self, state_dict, strict=True, assign=False):

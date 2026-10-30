@@ -228,6 +228,30 @@ run directory names. Old checkpoints without a readout field load as `last`.
 Resume preserves the checkpoint's readout if the config omits it and rejects an
 explicit change of readout. Use a fresh run to compare heads.
 
+Optional joint SIGReg is implemented separately in `src/training/sigreg.py`.
+It regularizes the concatenated raw slot vectors across the minibatch, before
+the classifier's LayerNorm, using random projections and the Epps–Pulley
+statistic from [LeWorldModel](https://github.com/lucas-maes/le-wm/blob/main/module.py).
+It adds no model parameters or inference operations. For example:
+
+```yaml
+training:
+  regularizer:
+    type: joint_sigreg
+    weight: 0.01
+    num_projections: 1024
+    knots: 17
+```
+
+`configs/graph_random_one_hop_sigreg.yaml` provides a complete GPU example.
+Omitting this mapping or setting its weight to zero preserves the original
+training path. The regularizer uses FP32 and a separate checkpointed RNG stream.
+`train_loss` remains classification cross entropy; `regularizer_loss` records the
+unweighted statistic and `total_train_loss` records the optimized sum. Dense
+FLOP estimates include the random projection, but exclude its trigonometric
+operations and reductions. Gaussian matching encourages statistical diversity;
+use validation and slot ablations to check whether that diversity helps.
+
 To start both heads from the same last-slot function, set
 `model.readout_init: last_slot` (default: `random`). This initializes concatenation
 as `[0, ..., 0, W_last]` with the last-slot head's bias and initialization scale.
