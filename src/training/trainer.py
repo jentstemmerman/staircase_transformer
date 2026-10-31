@@ -90,12 +90,14 @@ def training_examples(dataset, indices, step, batch_size, seed):
     return [dataset[index] for index in indices]
 
 
-def train(config, output, resume=None, stop_after=None, extend_to=None):
+def train(config, output, resume=None, stop_after=None, extend_to=None, stopping_rule=None):
     """Resume exactly, or explicitly extend a completed run at its terminal LR.
 
     stop_after interrupts without changing the planned budget or schedule.
     extend_to increases the total budget while retaining the original schedule
     duration, optimizer state, and sampling/RNG streams.
+    stopping_rule optionally returns a reason from validation history; it stops
+    after saving the current checkpoint without altering the planned schedule.
     """
     config = copy.deepcopy(config)
     checkpoint = torch.load(resume, map_location='cpu', weights_only=False) if resume else None
@@ -221,9 +223,12 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
         hardware['flop_method'] += '; includes regularizer projection, excludes trigonometry/reductions'
     write_json(output / 'run.json', hardware)
     augmented = getattr(datasets['train'].config, 'training_augmentation', False)
+    augmentation = 'query+edge_order' if augmented else 'off'
+    if config['data'].get('vertex_relabel_augmentation'):
+        augmentation += '+vertex_relabel'
     print(f"task={config['data'].get('task', 'graph')} train={len(datasets['train'])} "
           f"validation={len(datasets['validation'])} chance={1 / datasets['train'].num_classes:.3f} "
-          f"augmentation={'query+edge_order' if augmented else 'off'} "
+          f"augmentation={augmentation} "
           f"shift_init={model.config.shift_init} "
           f"readout={model.config.readout} "
           f"readout_init={model.config.readout_init} "
@@ -246,6 +251,7 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
 
     limit = min(steps, stop_after) if stop_after is not None else steps
     for step in range(state['step'], limit):
+        stopping_reason = None
         model.train()
         sync(device)
         started = time.perf_counter()
@@ -324,8 +330,14 @@ def train(config, output, resume=None, stop_after=None, extend_to=None):
                      if regularizer is not None else ''), flush=True)
             if improved:
                 save(output / 'best.pt')
+            if stopping_rule is not None:
+                stopping_reason = stopping_rule(state['history'])
         if state['step'] % t.get('checkpoint_every', t.get('eval_every', 100)) == 0 or state['step'] == limit:
             save(output / 'last.pt')
+        if stopping_reason is not None:
+            state['stopping_reason'] = stopping_reason
+            save(output / 'last.pt')
+            break
     write_history(output / 'history.csv', state['history'])
     hardware.update(completed_steps=state['step'], train_flops_estimate=state['flops_estimate'],
                     training_seconds=state['training_seconds'],

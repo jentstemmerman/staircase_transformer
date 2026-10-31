@@ -24,7 +24,14 @@ class TransformerBlock(nn.Module):
         self.n_heads, self.head_dim = n_heads, d_model // n_heads
         self.position, self.dropout = position, dropout
         self.norm1, self.norm2 = nn.LayerNorm(d_model), nn.LayerNorm(d_model)
+        
+        # the following is equivalent to:
+        #self.q = nn.Linear(d_model, d_model)
+        #self.k = nn.Linear(d_model, d_model)
+        #self.v = nn.Linear(d_model, d_model)
+        
         self.qkv = nn.Linear(d_model, 3 * d_model)
+        
         self.proj = nn.Linear(d_model, d_model)
         self.ff = nn.Sequential(nn.Linear(d_model, d_ff), nn.GELU(),
                                 nn.Dropout(dropout), nn.Linear(d_ff, d_model))

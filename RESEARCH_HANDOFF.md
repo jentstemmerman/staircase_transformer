@@ -1,14 +1,110 @@
 # SCT research handoff
 
-Last updated: 2026-10-30. Workspace: `/home/jents/staircase_transformer`.
+Last updated: 2026-10-31. Workspace: `/home/jents/staircase_transformer`.
+
+## Completed: dropout sweep and two-hop investigation (2026-10-31)
+
+**All requested work is complete. No experiment worker needs resuming and no further sweep is queued.** The records below preserve the launch protocols and historical commands; they are not instructions to restart completed or superseded studies.
+
+Final report with figures: `results/graph_random_dropout_adaptive_20261030/two_hop_investigation/REPORT.md`. Completion marker: its sibling `COMPLETED.json`. The dropout study has all 135 cells; the investigation completed 30 original frozen probes, 15 independent seen/unseen/invariance probes, six slot probes, 15 classification-gradient audits, 12 matched 16k controls and three final vertex-renaming controls.
+
+The dropout sweep did not solve two-hop transfer: fixed 8k validation means range from 48.31% to 51.24% across the 15 dropout/variant groups. One-hop is learnable. Exact input-only two-edge joins recover every audited train/validation label; endpoint-degree matching and graph isolation pass. Frozen node-ID renaming removes the learned seen-graph advantage, while edge reordering usually preserves it. This supports identity-specific memorization rather than a learned general composition rule.
+
+Matched control final validation means (three seeds each): dense one-hop **98.37%**, dense two-hop **51.56%**, sparse two-hop **52.34%**, explicit query-tag two-hop **48.89%**. Training-time vertex renaming lowers dense two-hop training accuracy from **70.31% to 50.23%**, with validation **49.28%**. It blocks the shortcut but does not teach composition within the 16k budget. **A two-hop generalization fix was not found**; do not claim generic transformer incapacity or a unique architectural cause.
+
+SIGReg increases numerical feature diversity without producing transfer; concat slots remain highly similar and dropout noise contributes to the regularizer statistic. All four blocks receive classification gradients in the frozen audit, so there is no simple detached-gradient explanation. Final test comparisons retain unequal budgets and are labelled accordingly; fixed 8k validation is the matched observation. Follow-up controls use validation only, with no model test inference.
+
+Verification: 89 tests ran, 87 passed and two CUDA unit tests skipped; four focused renaming tests passed after the final logging-only change. Actual CUDA BF16 experiments completed. `final_audit.json` verifies **304 unique checkpoint files**, **245 archived source entries**, terminal experiment states, and the latest live source against its frozen snapshot. Earlier source versions remain archived; original checkpoints are unchanged. Superseded roots contain `SUPERSEDED_BY.json`. Hops 4–8 remain cancelled.
+
+## Investigation history and reproduction
+
+**Final worker (now complete): vertex-renaming intervention, PID2186728**, root `results/graph_random_vertex_relabel_16000_20261031`. All three seeds finished at 16,000 steps on CUDA BF16. All 12 earlier isolated controls are complete too (PID2119487 exited). Simpler 4-edge inputs and query-role tagging alone did not solve transfer under the matched 16k budgets.
+
+The final bounded intervention is three fresh16k dense2hop causal/dropout0.1 seeds with label-preserving vertex renaming during training. `src/benchmarks/vertex_relabel.py` wraps only augmented training data; the factory flag `vertex_relabel_augmentation` defaults off. The permutation is stateless and label independent; every renamed graph must remain in the existing **train graph-hash partition**, so it cannot become a held-out labeled graph. Validation inputs are unchanged. `configs/graph_random_vertex_relabel_16000.yaml` declares the3runs and immutable baseline root. The runner verifies every baseline checkpoint SHA and exact config equality apart from this augmentation flag. No architecture, gain, schedule, optimizer or budget change; no test inference. This directly tests the identity-memorization explanation, after the simpler controls failed. It is the final planned intervention, not an open-ended search.
+
+```bash
+python3 -u -m src.training.dropout_study --two-hop-controls \
+  --config configs/graph_random_vertex_relabel_16000.yaml \
+  --output results/graph_random_vertex_relabel_16000_20261031 --detach
+```
+
+Do not duplicate it. Its `status.json` stores the resume command; log is the root path plus `.launch.log`. The read-only watcher `/tmp/monitor_vertex_relabel_20261031.py` writes `monitoring.jsonl`. Frozen sources/configs are archived and guarded.89tests passed87 with two CUDA skips; four renaming-focused tests also passed after the final logging change. Tests verify100label-paired nonces, partition/degrees/labels, unchanged validation/base fingerprints, strict immutable baseline matching, and exact interrupted/resumed model weights and sampler state. No approval is pending.
+
+The independent 15 frozen probes, six slot probes and 15 classification-gradient audits completed without checkpoint modification. The integrated report was rebuilt after all controls and the final three-seed intervention. Its sibling `build_report.py` reproduces the report and figures from saved results. The substantive investigation is complete.
+
+The **135-cell dropout sweep and all30 automatic frozen probes are complete** under `results/graph_random_dropout_adaptive_20261030` (workerPID1838373 exited normally). No benchmark worker remains to resume. Main report: `summary.md`; unequal budgets and fixed8k validation are explicit. Across all15 dropout×variant groups, two-hop fixed8k validation means remain48.31–51.24%; none shows convincing generalization. Three-hop remains near chance too. One-hop is learnable, while high dropout can slow some unregularized seeds. Do not rank finaltest scores as matched-budget comparisons.
+
+Automatic frozen exposure probes (`two_hop_investigation/summary.md`) confirm zero-dropout last-checkpoint seen-input accuracy66.8–98.4% versus49.2–53.9% on unseen validation graphs. Novel semantic queries are often exhausted; when present, strict three-way matching can leave as few as2examples. Those tiny subsets do not support strong claims.
+
+The substantive follow-up is active. `src/analysis/two_hop_frozen.py` runs independent degree-matched256seen/256unseen CPUFP32 probes on the same15 validation-selected representative last checkpoints, avoiding novel-query conditioning. It audits exact encoded two-edge reachability, labels/degree matching/split isolation; tests label-preserving node-ID relabeling and edge reordering; measures raw slots and within-input dropout noise. No weight updates or test inference.
+
+Predeclared isolated controls: `configs/graph_random_two_hop_controls_16000.yaml`, `src/training/two_hop_controls.py`. Twelve fresh causal/dropout0.1/noSIGReg runs: dense1hop, dense2hop, sparse4-edge2hop, dense2hop with explicit query-role tag, each seeds0/1/2, full16k cosine schedule and equal16k budgets. Validation only; no model test inference or gain/benchmark tuning. Sparse changes topology/density/length jointly; query tagging adds role-embedding parameters. These controls follow the completed evidence and are mechanistic, not an untouched confirmatory benchmark. **Completed on CUDA BF16, PID2119487**, root `results/graph_random_two_hop_controls_16000_20261031`; independently verified through1900steps of dense1hop/seed0. The85-test suite passed83 tests with two CUDA skips before launch. No approval is pending.
+
+```bash
+python3 -u -m src.training.dropout_study --two-hop-controls \
+  --config configs/graph_random_two_hop_controls_16000.yaml \
+  --output results/graph_random_two_hop_controls_16000_20261031 --detach
+```
+
+Do not duplicate the worker. Resume after a real interruption with the command in its `status.json` (adds `--resume`, uses archived base config). Durable log is the root path plus `.launch.log`; source/config snapshots and hashguards freeze the computation. Read-only watcher `/tmp/monitor_two_hop_controls_20261031.py` writes root `monitoring.jsonl`. Independent CPU frozen probes completed under the completed sweep root at `two_hop_investigation/independent_frozen`; these checkpoint hashes remain unchanged.
+
+First verified frozen findings: exact two-edge join recovers100% of all4096train/512validation labels from encoded inputs; direct-edge and paired-degree baselines are50%; train/validation graphs are disjoint. Causal zero-dropout last checkpoint: seen92.2%, node-ID relabel52.3%, edge reorder89.8%, unseen50.4%. Causal+SIGReg: seen97.7%, relabel48.8%, reorder98.0%, unseen49.2%. These are selected representative seeds under CPUFP32, not population estimates or new benchmark test scores. They support identity-specific memorization; complete the remaining frozen cases and controlled experiments before final conclusions.
+
+## Latest override: shortened dropout sweep (2026-10-30 evening)
+
+The user approved shortening the remaining sweep to move sooner to the two-hop investigation. The full-budget dropout worker PID1482744 is now **interrupted**. While SIGINT approval was pending it reached **64 completed32k cells** and an **18,100-step** partial `dropout_0.1/hops_1/shifted_concat_sigreg_seed1`. Preserve all artifacts under `results/graph_random_dropout_32000_20261030`; do not restart that worker or the older1–8 worker.
+
+The replacement protocol retains the full135-cell grid and gain0.03. Completed32k cells remain immutable references. The over-cap18,100-step partial receives no more training and is labelled explicitly. Remaining70 fresh cells retain the original32k cosine schedule but stop at8k–16k using validation only: after8k, compare best-so-far accuracy and CE to their best values at t−4k; stop only if accuracy gained less than0.005 **and** CE fell less than0.01. One-hop may stop when the last five evaluations all reach99%;16k is the hard cap. Validation still occurs every100steps. Earliest maximum-validation checkpoint is evaluated once on test after stopping.
+
+New runner/report: `src/training/adaptive_dropout.py`, `src/analysis/adaptive_dropout.py`; the existing approved CLI gains `--adaptive-from`. New root is `results/graph_random_dropout_adaptive_20261030`. Detached worker **PID1838373 completed**, independently verified at step100 on fresh dropout0.1/hop1/causal_seed2 using CUDA BF16 on RTX4070TiSUPER. At startup65/135 cells were complete:64full references plus the unchanged18,100-step reference. **The remaining70 fresh cells**, rather than all135 cells, use8k–16k stopping. The full suite passed81/83tests with two CUDA skips; the two focused end-to-end adaptive tests passed again after adding the reproduction config copy.
+
+Launch command (already started; do not duplicate):
+
+```bash
+python3 -u -m src.training.dropout_study \
+  --adaptive-from results/graph_random_dropout_32000_20261030 \
+  --output results/graph_random_dropout_adaptive_20261030 --detach
+```
+
+This replacement finished; do not resume it for the completed request. Historical resume syntax adds `--resume`. Its `status.json` stores the complete command and active cell. Durable log: `results/graph_random_dropout_adaptive_20261030.launch.log`; independent read-only watcher `/tmp/monitor_adaptive_dropout_20261030.py` appends `monitoring.jsonl` every45seconds. Sandbox `ps` cannot see the host worker PID; use advancing history/logs/checkpoints. No GPU approval is pending. The new source snapshot freezes the optional validation-stopping callback and CLI dispatch; changing frozen source while active will fail the guard. Older snapshots remain preserved, but older workers must not be resumed.
+
+Every row reports actual steps, stopping reason, selection step and budget group. Final test comparisons have unequal budgets; the report leads with fixed8k validation observations from the same32k schedule. The revised protocol was chosen after observing interim results and is not an untouched confirmatory experiment.
+
+The automatic frozen two-hop probes and substantive investigation remain required **after** the shortened sweep. The new root inherits the durable `POST_SWEEP_TASK.md`; frozen evidence collection alone does not complete the investigation.
+
+The user is gaming on the shared GPU and explicitly says slower throughput is normal. Keep the worker running; do not pause, restart, retune, or use wall-clock stopping because of contention. Hardware-time comparisons between variants are unreliable during sharing. No-progress alerts alone require interpretation in this context; actual training, integrity or nonfinite errors still require intervention. A read-only outside-sandbox GPU-inspection request was rejected and must not be retried without a new reason/authorization.
+
+## Historical full-budget dropout protocol (superseded above)
+
+The user explicitly restricted the next study to **hops 1, 2, and 3**, requested a dropout sweep, and asked for a two-hop investigation afterward. This supersedes the older instructions below to keep the 1–8 worker running.
+
+The old GPU worker PID 1121703 was safely stopped with SIGINT. Its status is `interrupted`; all 32 completed runs and the active `hops_3/shifted_last_seed0/last.pt` checkpoint at **21,400 steps** are preserved. No hop 4 was launched. **Do not restart the old 1–8 worker.**
+
+New protocol: dropout `[0.0, 0.1, 0.2]`, hops `[1, 2, 3]`, seeds `[0, 1, 2]`, and five variants (`causal`, `causal_sigreg`, `shifted_last`, `shifted_concat`, `shifted_concat_sigreg`), 32,000 steps each: 135 cells. Freeze the prior validation-selected SIGReg gain at **0.03**, with no recalibration. Import 32 completed zero-dropout cells by immutable references; resume the 21,400-step cell first in the new root, then prioritize hop-2 seed-0 dropout 0.1 and 0.2 blocks. Positive dropout starts fresh.
+
+Files: `src/training/dropout_study.py`, `src/analysis/dropout_study.py`, `src/analysis/dropout_two_hop.py`, `configs/graph_random_dropout_32000.yaml`. Historical root: `results/graph_random_dropout_32000_20261030/`. Tiny end-to-end tests passed import, partial resume, every dropout setting, fixed gain, source preservation, and idempotent restart. That version passed79 of81 tests with two CUDA skips; actual GPU BF16 continuation was independently verified. Worker PID **1482744** is now **interrupted**. Its scoped GPU command prefix remains approved for the replacement runner.
+
+Launch command:
+
+```bash
+python3 -u -m src.training.dropout_study \
+  --config configs/graph_random_dropout_32000.yaml \
+  --output results/graph_random_dropout_32000_20261030 --detach
+```
+
+Durable log: `results/graph_random_dropout_32000_20261030.launch.log`.
+State/complete-cell counts/resume command: `results/graph_random_dropout_32000_20261030/status.json`.
+The full immutable cell plan is in `plan.json`; sources are archived and hash-checked. Check status/log progress rather than sandbox `ps`, which cannot see the host worker PID.
+
+After the full sweep, the detached worker automatically collects frozen two-hop exposure/generalization probes on validation-selected representatives, for both selected and last checkpoints. It reconstructs actual training exposure, audits sampler replay, and compares seen inputs, new queries on familiar graphs, and unseen validation graphs. No test scores select these diagnostics. `POST_SWEEP_TASK.md` durably queues interpretation, input/label/split audits, representation/slot analysis, and isolated predeclared controls if warranted. The dedicated agent owns both tasks through completion. Do not confuse completion of frozen evidence collection with completion of substantive investigation.
 
 ## Preliminary findings on 2026-10-30
 
-The long study is still running: all 12 calibration trials and **32/120 main
-runs** are complete at this snapshot. All five variants have completed hops 1
-and 2 for seeds 0/1/2. Hop 3 is in progress; hops 4–8 remain pending. The user
-discussed whether higher hops are worth continuing but has **not instructed a
-pause or cancellation**. Preserve the running worker and its frozen protocol.
+The superseded long study completed all 12 calibration trials and **32/120 main
+runs** before the user restricted the scope to hops 1–3 and requested dropout.
+All five zero-dropout variants completed hops 1 and 2 for seeds 0/1/2. Its
+partial hop-3 run was resumed in the new study and has now finished. Hops 4–8
+are cancelled. Preserve the old artifacts; monitor only the new dropout worker.
 
 Calibration selected **gain 0.03** under the predeclared accuracy-first rule:
 mean fixed-12k validation accuracy was 73.975%, versus 73.389% for 0.003 and
@@ -60,13 +156,13 @@ The run seed controls initialization, training-sample order, and augmentation
 nonces. The report's inherited phrase "initialization-seed SD" should be read
 as run-seed SD; it does not measure different graph-dataset seeds.
 
-## Current request: longer multi-hop study with calibrated SIGReg
+## Historical protocol: longer multi-hop study with calibrated SIGReg
 
 The user explicitly requested a **new agent**, longer multi-hop experiments,
 thorough execution while they sleep, and a good SIGReg gain. A dedicated agent
-`/root/multihop_study` is preparing the runner and will own execution/audits.
-**State at this update: RUNNING on GPU, in the main study; gain is frozen at
-0.03.** Independent
+`/root/multihop_study` prepared the runner and owns execution/audits.
+**Current state: INTERRUPTED and superseded by the dropout study above; gain
+remains frozen at 0.03.** Historical independent
 worker PID **1121703** was launched with `start_new_session=True`; the launcher
 exited successfully. CUDA BF16 progress was independently verified through
 step 500 of the first gain-.003/hop-1/seed-0 calibration trial and subsequently
@@ -574,3 +670,37 @@ python3 benchmark.py compare \
 
 Use a fresh output directory for any reproduction; preserve these artifacts.
 The subsequent 8,000-step ladder is complete; see its results above.
+
+## First-hop neighborhood supervision (2026-10-31)
+
+Completed focused follow-up: `results/graph_random_two_hop_neighborhood_8000_20261031/`.
+Two fresh seed-0, 8,000-step runs of the standard causal transformer (8 layers,
+width 256, 8 heads, FFN 1024), LR 0.0003, dropout 0.1. Layer-4 query features
+predict the entire 16-bit first-hop neighborhood. The control trains the same
+head on detached features; only the supervised arm sends auxiliary gradients
+into the backbone. Gold neighborhoods and auxiliary predictions are never
+fed into the transformer as inputs. Final checkpoints are primary.
+
+Final validation: supervised exact-neighborhood accuracy 99.22%, micro F1 99.78%,
+neural two-hop 48.63%. The detached-probe control scores 0% exact neighborhoods,
+21.86% F1 and 51.17% neural two-hop. An **external deterministic join** on the
+supervised model's predicted neighborhoods scores 99.80%; this is a diagnostic
+algorithm, not a transformer score or a learned second join. Neighborhood
+retrieval generalizes under node renaming, while the supervised neural head's
+seen-training advantage drops from 70.90% to 50.78% after renaming.
+
+Frozen ridge probes recover query source/target IDs and edge endpoint IDs at
+100% through layer 4 in the supervised model. A frozen linear answer readout
+at layer 8 remains near chance (50.98%). Thus first-hop supervision alone did
+not teach the remaining neural computation. This does not isolate backward
+target-neighborhood retrieval versus identity alignment/intersection, or prove
+architectural incapacity. One paired seed and one data seed; no test inference.
+
+Runner: `src/training/neighborhood_supervision.py`; configuration:
+`configs/graph_random_two_hop_neighborhood_8000.yaml`. Seven focused unit tests
+and an end-to-end CPU smoke test passed. The completed GPU pair verifies equal
+initialization, full input/label streams, sampler states and final CPU/CUDA RNG
+states. Source guards accept documented comment-only AST-equivalent changes.
+See `PROTOCOL.md`, `REPORT.md`, `verification_final.json`, per-arm checkpoints,
+histories, completed metrics and frozen readout artifacts in the result root.
+No additional training was queued.
