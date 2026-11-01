@@ -17,7 +17,8 @@ class ShiftedConcatTransformer(Transformer):
             raise ValueError("ShiftedConcatTransformer requires architecture='shifted', readout='concat'")
         super().__init__(config, vocab_size, token_factors)
         c = self.config
-        self.readout_slots = ConcatReadoutSlots('concat', 'shifted', c.n_layers, c.shift_size)
+        self.readout_slots = ConcatReadoutSlots('concat', 'shifted', c.n_layers, c.shift_size,
+                                               c.shift_start_layer)
         self.scratchpads = initialize_shift_slots(c)
 
     def shift(self, x, valid, layer):
@@ -33,7 +34,7 @@ class ShiftedConcatTransformer(Transformer):
             x = block(x, valid, causal=True)
             if trace:
                 outputs.append(x)
-            if layer < len(self.blocks) - 1:
+            if self.config.shift_start_layer <= layer < len(self.blocks) - 1:
                 history.before_shift(x, self.config.shift_size)
                 x, valid = self.shift(x, valid, layer)
         selected = self.readout_slots(x, history)

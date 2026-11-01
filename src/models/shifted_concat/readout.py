@@ -38,7 +38,7 @@ class AddedSlotHistory:
 class ConcatReadoutSlots(nn.Module):
     """Collect each added slot's last processed state in insertion order."""
 
-    def __init__(self, mode, architecture, n_layers, shift_size):
+    def __init__(self, mode, architecture, n_layers, shift_size, shift_start_layer=0):
         if mode != 'concat':
             raise ValueError("ConcatReadoutSlots requires mode='concat'")
         super().__init__()
@@ -47,7 +47,9 @@ class ConcatReadoutSlots(nn.Module):
         if shift_size < 1:
             raise ValueError('shift_size must be positive')
         self.mode = mode
-        self.num_slots = (n_layers - 1) * shift_size
+        if not 0 <= shift_start_layer < n_layers - 1:
+            raise ValueError('concat readout requires at least one shift')
+        self.num_slots = (n_layers - 1 - shift_start_layer) * shift_size
 
     def new_history(self):
         return AddedSlotHistory()

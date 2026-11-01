@@ -166,7 +166,14 @@ algorithmic compute comparisons; it does not equate actual CUDA execution cost.
 
 ## Architecture and position semantics
 
-After every non-final SCT block, retain `Z[:, shift_size:]` and append copies of
+SCT supports delayed shifting through `model.shift_start_layer` (zero-based,
+default 0). With 12 layers and `shift_start_layer: 6`, layers 1–6 keep the full
+input states in place, and shifts follow layers 7–11. The one-hop width sweep
+starts one layer earlier (`shift_start_layer: 5`): shifts follow layers 6–11.
+It uses 12 layers for both models and joint SIGReg with weight 0.03 over all six
+added staircase vectors before LayerNorm.
+
+After each eligible non-final SCT block, retain `Z[:, shift_size:]` and append copies of
 the previous rightmost output `Z[:, -1:]` (one copy per added slot). For example,
 `[A, B, C, D]` becomes `[B, C, D, D]` with `shift_size: 1`. Copies preserve
 gradients; the new readout inherits the accumulated hidden state directly.
@@ -194,7 +201,7 @@ discards an added slot, its last processed state is saved immediately before
 removal, with gradients preserved. Histories are local to each forward pass.
 
 This readout requires the shifted architecture with at least two layers. Its
-classifier input width is `(n_layers - 1) * shift_size * d_model`; changing depth
+classifier input width is `(n_layers - 1 - shift_start_layer) * shift_size * d_model`; changing depth
 or shift size changes the head dimensions. There are no extra attention blocks
 or intermediate dense layers. With four layers, shift size one, width 64 and
 two classes, concatenation adds 256 classifier parameters over `last`.

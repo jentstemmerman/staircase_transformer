@@ -14,6 +14,8 @@ class ModelConfig:
     scratchpad_tokens: int = 8
     shift_size: int = 1
     shift_init: str = 'copy'
+    # Zero-based first block after which a shift is allowed.
+    shift_start_layer: int = 0
     readout: str = 'last'
     readout_init: str = 'random'
     shared_scratchpad: bool = False

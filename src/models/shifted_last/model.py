@@ -28,7 +28,7 @@ class ShiftedLastTransformer(Transformer):
             x = block(x, valid, causal=True)
             if trace:
                 outputs.append(x)
-            if layer < len(self.blocks) - 1:
+            if self.config.shift_start_layer <= layer < len(self.blocks) - 1:
                 x, valid = self.shift(x, valid, layer)
         selected = self.readout_slots(x)
         return (selected, {'inputs': inputs, 'outputs': outputs}) if trace else selected

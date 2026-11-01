@@ -110,6 +110,9 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
     config['model'].setdefault('readout_init',
                               checkpoint['config']['model'].get('readout_init', 'random')
                               if checkpoint is not None else 'random')
+    config['model'].setdefault('shift_start_layer',
+                              checkpoint['config']['model'].get('shift_start_layer', 0)
+                              if checkpoint is not None else 0)
     t = config['training']
     regularizer_weight, regularizer = make_regularizer(t.get('regularizer'))
     if extend_to is not None:
@@ -181,6 +184,7 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
         saved_config['model'].setdefault('shift_init', 'learned')
         saved_config['model'].setdefault('readout', 'last')
         saved_config['model'].setdefault('readout_init', 'random')
+        saved_config['model'].setdefault('shift_start_layer', 0)
         if extend_to is not None:
             saved_config['training']['steps'] = extend_to
             saved_config['training'].setdefault('schedule_steps', previous_steps)
