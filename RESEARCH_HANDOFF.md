@@ -2,6 +2,189 @@
 
 Last updated: 2026-10-31. Workspace: `/home/jents/staircase_transformer`.
 
+## Completed follow-up: width 8 with ONE head, one hop only (2026-11-01)
+
+All six runs completed 10,000 steps; status is complete, active null. Standard:
+validation **74.74% ± 6.51%**, test **66.93% ± 12.70%**. Staircase+SIGReg:
+validation **73.70% ± 13.22%**, test **67.19% ± 19.72%** (three-seed means ±
+sample SD). Neither meets the 95% validation criterion. One-head standard test
+mean improves over two-head 59.90%; staircase is similar to two-head 67.97%.
+Variation is large; no strong head-count or staircase-advantage conclusion.
+Best staircase seed validation 88.28%, final training 88.72%; this does not
+establish reliable learning. No worker needs resuming.
+
+User authorized the next head-count comparison. Detached worker **3422600**,
+config `configs/one_hop_width8_1head_10000.yaml`, output
+`results/one_hop_width8_1head_12layer_shift6_sigreg_10000_20261101`.
+Six fresh runs: standard/staircase concat, seeds 0/1/2, 10,000 steps each,
+width 8 and **one head**. Only n_heads changes from the completed two-head
+config; planner validated all six runs and exact config equality apart from
+head count. RoPE retained, 12 layers, staircase shifts after 6–11, batch 32,
+joint staircase SIGReg 0.03 over all six vectors (1024 projections, 17 knots).
+Same one-hop paired-cycle data; no two-hop runs. Log is root path plus
+`.launch.log`. Do not duplicate or retune for gaming-related slowdown.
+
+## Completed follow-up: width 8 with TWO heads, one hop only (2026-11-01)
+
+Verified complete: all six runs finished 10,000 steps, status `complete`, active
+cell null. Three-seed means ± sample SD: standard validation **64.84% ± 2.82%**,
+test **59.90% ± 11.83%**; staircase+SIGReg validation **69.27% ± 7.09%**,
+test **67.97% ± 13.82%**. Neither meets the >=95% validation criterion.
+Report: `results/one_hop_width8_2heads_12layer_shift6_sigreg_10000_20261101/REPORT.md`.
+No sweep remains to resume. Two heads do not restore reliable learning at width
+8 under this setup; do not claim width 8 is fundamentally incapable or infer a
+positional-encoding cause. Four-head comparison has only two completed seeds.
+
+User explicitly stopped the four-head width-8 follow-up and requested two heads.
+Old worker **3268322 stopped with SIGINT**; status is interrupted. Four runs
+completed (standard/staircase seeds 0/1), standard seed 2 has saved step 3,800,
+staircase seed 2 never started. Durable result record:
+`results/one_hop_width8_12layer_shift6_sigreg_10000_20261101/STOPPED_REPORT.md`
+and `STOPPED_RESULTS.json`. Completed-seed mean test: standard **48.83%**,
+staircase+SIGReg **57.03%**; no completed seed passed 95% validation. Do not
+restart the stopped worker or treat this as a complete three-seed comparison.
+
+New detached worker **PID 3321783**, config
+`configs/one_hop_width8_2heads_10000.yaml`, output
+`results/one_hop_width8_2heads_12layer_shift6_sigreg_10000_20261101`.
+Six fresh one-hop runs, standard/staircase seeds 0/1/2, 10,000 steps each.
+**Only model.n_heads changes from four to two** versus the stopped config;
+all six planned configs were validated. Width 8, 12 layers, shifts after 6–11,
+batch 32, joint staircase SIGReg 0.03 (all six vectors), RoPE and all data,
+optimizer and schedule settings retained. No two-hop runs. Log is root path
+plus `.launch.log`; use status/histories for progress. User accepts slower
+throughput from gaming and infrequent monitoring. Do not duplicate the worker.
+
+## Stopped follow-up: width 8 with four heads (2026-11-01)
+
+User authorized **only one-hop** width-8 follow-up; no further two-hop runs.
+Detached worker PID **3268322**, config `configs/one_hop_width8_10000.yaml`,
+output `results/one_hop_width8_12layer_shift6_sigreg_10000_20261101`, log at
+the root path plus `.launch.log`. Six fresh runs: standard/staircase concat,
+seeds 0/1/2, 10,000 steps each, four heads, 12 layers, batch size 32.
+Staircase shifts follow layers 6–11 and joint SIGReg weight 0.03 regularizes
+all six added raw vectors (1024 projections, 17 knots). Same one-hop paired-cycle
+data and optimizer/schedule as the completed larger-width sweeps. Planner
+validated all six run configs before launch. Earlier results remain intact.
+Expected duration roughly 1h45–2h without major contention; user accepts gaming
+slowdowns and infrequent monitoring. Do not duplicate, retune, or restart merely
+for slow throughput. Check `status.json` and saved histories for progress.
+
+## Completed: overnight 10,000-step sweeps at widths 16/32/64/128
+
+Verified 2026-11-01: **both sweeps completed all 24 runs**, each with 10,000
+steps (48 runs total). Queue state is complete; no sweep needs resuming.
+One-hop minimum width passing >=95% validation in all three seeds: standard 32,
+staircase+SIGReg 16. Standard width-16 validation seeds: 97.66/94.53/100.00%;
+its failure of the criterion is narrow. One-hop test means standard/staircase:
+width16 97.14/98.70%, width32 99.48/98.44%, width64 99.22/99.74%,
+width128 98.70/99.74%. Two-hop test means standard/staircase:
+width16 47.14/48.96%, width32 47.66/49.48%, width64 48.96/51.56%,
+width128 47.92/50.00%. No two-hop width passes; held-out test remains near
+chance. Both REPORT.md files and results.json preserve full seed statistics.
+The two-hop report's inherited one-hop heading was corrected. This comparison
+changes architecture, readout, and SIGReg jointly, so do not attribute any effect
+to architecture alone. Restricted paired-cycle data permits the known component
+shortcut; results are not evidence of general-purpose graph reasoning.
+
+**Two-hop sweep is queued with advance GPU permission.** Queue worker PID
+**2899308** uses `src.training.queued_width_sweep`, waiting for the one-hop root
+below to report all 24 runs complete. It checks once per 60 seconds, uses no
+training GPU work while waiting, and refuses to start if the predecessor is
+interrupted/failed or exits without success. Output root:
+`results/two_hop_width_sweep_12layer_shift6_sigreg_10000_from16_20261031`.
+Queue state, PID, frozen config, and log are sibling files with suffixes
+`.queue.json`, `.pid`, `.queued_config.yaml`, `.launch.log`. Once training starts,
+normal `status.json` and reports live inside the output directory. This is the
+same 24-run protocol as one-hop with only `data.hops: [2]`; same known restricted
+topology and component-membership shortcut. `configs/two_hop_width_sweep.yaml`
+is the source config; the worker uses the frozen copy. Six queue/width tests
+and the full two-hop data audit passed before launch. Do not duplicate either
+worker or request a new launch approval for the already authorized queued run.
+
+The user replaced the proposed width-12 grid with **16/32/64/128**. All use
+four heads, 12 layers, 10,000 steps per run, batch size 32, seeds 0/1/2, and both
+standard and staircase concat (24 fresh runs). Staircase shifts follow layers
+6–11 and joint SIGReg weight 0.03 covers all six raw added vectors before
+LayerNorm (1024 projections, 17 knots). Standard runs have no SIGReg.
+
+Detached CUDA worker **PID 2880120** launched under
+`results/one_hop_width_sweep_12layer_shift6_sigreg_10000_from16_20261031`;
+log is the root path plus `.launch.log`. Five focused tests passed including
+tiny width-16 training and positive staircase regularizer loss. Do not duplicate
+the worker. The user is going to bed and requested infrequent monitoring.
+Gaming-related slowdown is accepted; do not stop, restart, or retune for it.
+All earlier runs remain preserved. The dataset is still the one-hop paired-cycle
+benchmark with the documented component-membership shortcut, not MIT data.
+
+## Superseded proposal: overnight sweep starting at 12 (never launched)
+
+Prepared `configs/one_hop_width_sweep.yaml` for fresh widths **12/16/32/64**,
+seeds 0/1/2, both variants, **10,000 steps each**, 12 layers, batch size 32.
+Staircase shifts after layers 6–11 and uses joint SIGReg weight 0.03 on all six
+added raw vectors. Width 12 uses two heads in both variants because RoPE requires
+an even per-head dimension; other widths retain four heads. Planner supports
+explicit `study.heads_by_width`. Eleven focused tests passed, including a tiny
+width-12 end-to-end study with positive staircase SIGReg loss.
+
+**NOT LAUNCHED:** the outside-sandbox CUDA launch was rejected by the user/tool
+approval layer. No worker PID was returned. Intended fresh output:
+`results/one_hop_width_sweep_12layer_shift6_sigreg_10000_from12_20261031`.
+Do not claim this sweep is running. Previous two sweeps remain interrupted.
+User requested infrequent monitoring and accepts gaming-related slowdown.
+Data remains the existing one-hop paired-four-cycle task, not MIT data or a
+general graph-reasoning benchmark; component membership is a label shortcut.
+
+## Latest request: twelve-layer comparison with delayed staircase shifts
+
+**Latest correction:** the first shift now follows layer **6**, one layer earlier
+than the stopped run. The current width-sweep config sets `shift_start_layer: 5`;
+shifts follow layers 6–11, producing six added vectors. Staircase runs now
+explicitly require joint SIGReg (weight **0.03**, 1024 projections, 17 knots)
+over all six raw vectors before LayerNorm. The sweep planner rejects missing or
+zero staircase regularization; standard runs retain their configured objective.
+**Subsequently stopped on explicit user request with SIGINT. Do not restart.**
+Seven runs completed (all six width-8 runs and width-16 standard seed 0);
+width-16 staircase seed 0 was interrupted. Saved results and checkpoints remain.
+The user authorized restarting with this corrected protocol. Detached worker
+PID **2798861** launched at
+`results/one_hop_width_sweep_12layer_shift6_sigreg_20261031`, with log at the root
+path plus `.launch.log`. This is a fresh 24-run sweep (widths 8/16/32/64,
+seeds 0/1/2, standard and staircase, 5,000 steps per run, batch size 32).
+The standard objective is unregularized classification; staircase uses joint
+SIGReg as specified above. The focused 11-test suite and updated two-test shift
+trace checks passed before launch. Check `status.json` and advancing histories;
+do not duplicate the worker. Gaming-related slowdowns remain expected and are
+not grounds to stop, retune, or restart. The stopped run below used the previous
+shift timing and omitted SIGReg; do not present it as the corrected protocol.
+
+The user explicitly set depth to **12 layers for both standard and staircase**,
+superseding the earlier suggestion to use half the context size. The one-hop
+width comparison in `configs/one_hop_width_sweep.yaml` now uses `n_layers: 12`
+and `shift_start_layer: 6` (zero-based). Layers 1–6 do not shift; shifts follow
+layers 7–11, and the final layer never shifts. Context size remains 10.
+Both shifted readouts support the delay. Concat reads five inserted slots at
+unit shift size, so its classifier input width is `5 * d_model`.
+
+`shift_start_layer` defaults to zero for historical configs and checkpoints.
+Learned insertion allocates one vector group per actual shift. The width sweep
+reports classifier dimensions using the actual shift count. Existing results
+are preserved.
+
+The user subsequently authorized rerunning the width sweep, then explicitly
+requested stopping it. **Stopped by SIGINT on user request; do not restart.**
+The standard width-8 seed-0 run completed; the staircase width-8 seed-0 run
+was interrupted. Saved checkpoints and results are preserved.
+Detached CUDA worker
+PID **2778977** was launched under
+`results/one_hop_width_sweep_12layer_delayed_20261031`; log is the root path plus
+`.launch.log`. Grid: widths 8/16/32/64, standard and staircase concat, seeds
+0/1/2, 5,000 steps each (24 runs). Four focused tests passed before launch.
+The user may game on the shared GPU: **slower training is expected; do not pause,
+restart, retune, or stop based on throughput alone**. Check `status.json` and
+advancing histories for progress. Do not duplicate this worker. The prior
+`results/one_hop_width_sweep_20261031` is complete and remains unchanged.
+
 ## Completed: dropout sweep and two-hop investigation (2026-10-31)
 
 **All requested work is complete. No experiment worker needs resuming and no further sweep is queued.** The records below preserve the launch protocols and historical commands; they are not instructions to restart completed or superseded studies.
