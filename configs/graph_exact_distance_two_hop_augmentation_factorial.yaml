@@ -1,0 +1,73 @@
+# Four independently controlled augmentation arms; full matched budgets.
+model:
+  architecture: shifted
+  d_model: 32
+  n_heads: 4
+  d_ff: 64
+  n_layers: 12
+  dropout: 0.0
+  position: rope
+  scratchpad_tokens: 4
+  shift_size: 1
+  shift_init: copy
+  shift_start_layer: 5
+  readout: concat
+  readout_init: last_slot
+data:
+  task: graph
+  seed: 1729
+  train_size: 2048
+  validation_size: 64
+  test_size: 32
+  n_vertices: 12
+  n_edges: 24
+  hops:
+  - 2
+  sequence_length: 26
+  order: random
+  orderings: 1
+  training_augmentation: true
+  edge_tokens: true
+  family: random
+  negative_mode: reachable_wrong_hop
+  query_resampling: false
+  edge_order_shuffling: false
+training:
+  compile_mode: reduce-overhead
+  seed: 0
+  device: cuda
+  cpu_threads: 1
+  steps: 10000
+  batch_size: 32
+  lr: 0.001
+  warmup_steps: 30
+  eval_every: 100
+  checkpoint_every: 100
+  weight_decay: 0.01
+  grad_clip: 1.0
+  regularizer:
+    type: per_example_sigreg
+    weight: 0.03
+    num_projections: 1024
+    knots: 17
+study:
+  widths:
+  - 128
+  seeds:
+  - 0
+  variants:
+  - standard
+  - standard_sigreg
+  - staircase
+  d_ff_ratio: 2
+  staircase_regularizer:
+    type: per_example_sigreg
+    weight: 0.03
+    num_projections: 1024
+    knots: 17
+  validation_threshold: 0.95
+  standard_regularizer:
+    type: joint_sigreg
+    weight: 0.03
+    num_projections: 1024
+    knots: 17

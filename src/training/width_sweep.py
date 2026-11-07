@@ -20,8 +20,10 @@ from .sigreg import make_regularizer
 
 VARIANTS = {
     'standard': ('causal', 'last'),
+    'standard_sigreg': ('causal', 'last'),
     'staircase': ('shifted', 'concat'),
 }
+REGULARIZED_VARIANTS = {'standard_sigreg', 'staircase'}
 
 
 def width_plan(base):
@@ -32,10 +34,14 @@ def width_plan(base):
     variants = study.get('variants', list(VARIANTS))
     ratio = study.get('d_ff_ratio', 2)
     staircase_regularizer = study.get('staircase_regularizer')
-    if 'staircase' in variants:
-        _, regularizer = make_regularizer(staircase_regularizer)
+    standard_regularizer = study.get('standard_regularizer', staircase_regularizer)
+    for variant in REGULARIZED_VARIANTS.intersection(variants):
+        setting = standard_regularizer if variant == 'standard_sigreg' else staircase_regularizer
+        _, regularizer = make_regularizer(setting)
         if regularizer is None:
             raise ValueError('Staircase width sweep requires a positive SIGReg weight')
+        if variant == 'standard_sigreg' and regularizer.min_slots > 1:
+            raise ValueError('Standard transformer SIGReg must support a single readout slot')
     if (not widths or not seeds or not variants or ratio < 1
             or len(set(widths)) != len(widths) or len(set(seeds)) != len(seeds)
             or any(not isinstance(width, int) or width < 1 for width in widths)
@@ -57,8 +63,10 @@ def width_plan(base):
                 config['model'].update(d_model=width, d_ff=width * ratio,
                                        n_heads=heads, architecture=architecture, readout=readout)
                 config['training']['seed'] = seed
-                if variant == 'staircase':
-                    config['training']['regularizer'] = copy.deepcopy(staircase_regularizer)
+                config['training'].pop('regularizer', None)
+                if variant in REGULARIZED_VARIANTS:
+                    config['training']['regularizer'] = copy.deepcopy(
+                        standard_regularizer if variant == 'standard_sigreg' else staircase_regularizer)
                 model_config = ModelConfig(**config['model'])
                 build_transformer(model_config, vocab_size=8)
                 plan.append({'id': f'width_{width}/{variant}_seed{seed}', 'width': width,
@@ -97,7 +105,7 @@ def write_report(output, rows, threshold):
     result = {'success_rule': f'all seeds validation accuracy >= {threshold:.3f}',
               'minimum_successful_width': minimum, 'runs': rows, 'summary': groups}
     write_json(output / 'results.json', result)
-    lines = ['# One-hop hidden-width sweep', '',
+    lines = ['# Graph hidden-width sweep', '',
              f'Predeclared success rule: all seeds reach at least {threshold:.1%} validation accuracy.', '',
              '| Width | Model | Classifier features | Parameters | Validation | Test | Pass |',
              '|---:|---|---:|---:|---:|---:|:---:|']

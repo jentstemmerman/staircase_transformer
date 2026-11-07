@@ -25,7 +25,7 @@ bidirectional implementations live in `src/models/baselines/`.
 These classes are transformer backbones:
 they return hidden vectors and have no classification head. A separate
 `TransformerClassifier` contains a backbone as `self.transformer`, calls it, and
-applies LayerNorm, concatenation, and a linear classification head.
+applies LayerNorm, concatenation, and a classification head (linear by default).
 
 Construct a backbone and pass it to the classifier:
 
@@ -73,6 +73,14 @@ evicted added slots), padding, RoPE, deterministic
 evaluation, information flow, exact dataset labels, balanced degree-matched query
 pairs, split isolation, FLOP budgets, and exact CPU checkpoint resumption with
 dropout. No large experiment is needed for correctness checks.
+
+## Experiment reporting
+
+Always include a clickable link to the actual local log file when launching an
+experiment or reporting its progress or results. Include the file path explicitly;
+do not substitute a localhost URL or a link to the output directory. For queued
+or multi-stage runs, label the active training log and any separate queue log.
+If a run moves to a new output location, provide the new log file link.
 
 ## Reproduce the initial experiments
 
@@ -195,16 +203,32 @@ repository used learned insertion and do not measure the copy variant.
 
 `model.readout: concat` collects every added slot's final available hidden state,
 applies the same LayerNorm separately to each, concatenates them in insertion
-order, and projects directly to the class logits. It excludes original input
+order, and passes them to the classification head. It excludes original input
 slots. Surviving added slots are read after the final block. If a deep model
 discards an added slot, its last processed state is saved immediately before
 removal, with gradients preserved. Histories are local to each forward pass.
 
 This readout requires the shifted architecture with at least two layers. Its
 classifier input width is `(n_layers - 1 - shift_start_layer) * shift_size * d_model`; changing depth
-or shift size changes the head dimensions. There are no extra attention blocks
+or shift size changes the head dimensions. The default linear head adds no extra attention blocks
 or intermediate dense layers. With four layers, shift size one, width 64 and
 two classes, concatenation adds 256 classifier parameters over `last`.
+
+Set `model.classifier_head: mlp` and `model.readout_init: random` to use
+`Linear -> GELU -> Linear` after concatenation. `model.classifier_hidden_dim`
+sets its hidden width; zero (the default) selects `d_model`. Existing configs
+and checkpoints retain the linear head. The MLP mixes features across all
+selected slots and adds parameters and compute. A matched fresh-head two-hop
+comparison, with shared initial backbone weights and three seeds, runs with:
+
+```bash
+python3 -u -m src.training.classifier_head_study \
+  --config configs/graph_two_hop_classifier_heads.yaml \
+  --output results/graph_two_hop_classifier_heads --detach
+```
+
+The study saves audited data fingerprints, source snapshots, checkpoints,
+paired final validation results, and a report. It performs no test inference.
 
 Compare both readouts on the augmented edge-token benchmark:
 
@@ -258,6 +282,24 @@ unweighted statistic and `total_train_loss` records the optimized sum. Dense
 FLOP estimates include the random projection, but exclude its trigonometric
 operations and reductions. Gaussian matching encourages statistical diversity;
 use validation and slot ablations to check whether that diversity helps.
+
+`PerExampleSIGReg` in the same module instead treats the added slot vectors
+**within each example** as samples from N(0, I). It projects width-dimensional
+vectors, computes the characteristic-function discrepancy over slots, scales
+by the slot count, and averages over examples and projections. It never pools
+examples or concatenates slots. Use `type: per_example_sigreg` with the same
+`weight`, `num_projections`, and `knots` options. At least two readout slots are
+required; a batch size of one is supported. With six slots, Gaussian matching
+is a soft penalty and does not guarantee useful or independent information.
+
+`python3 train.py` now defaults to
+`configs/graph_exact_distance_per_example_sigreg.yaml`, with output in
+`results/graph_exact_distance_per_example_sigreg`. This uses the latest
+experiment's width-32 reference settings: 12 layers, six added slots starting
+after layer 6, one-hop exact-distance data, learning rate 0.001, seed 0,
+10,000 steps, and regularizer weight 0.03. Only the regularizer changes from
+joint to per-example matching. Existing sweep configs retain joint SIGReg.
+For a quick CPU check, pass `--config configs/smoke.yaml --output results/smoke`.
 
 To start both heads from the same last-slot function, set
 `model.readout_init: last_slot` (default: `random`). This initializes concatenation
@@ -325,6 +367,36 @@ This diagnostic demonstrates a computational path, not retained information or
 successful reasoning. Representation probes are a future experiment.
 
 ### Graph input and training diagnostics
+
+Optional PyTorch compilation can be enabled with
+`training.compile_mode: reduce-overhead`. The trainer compiles each Transformer
+block in place with `torch.compile`/`Module.compile`, retaining eager input
+validation, staircase transitions, SIGReg's checkpointed RNG, and normal
+checkpoint keys. Checkpoint evaluation uses the same setting. Compilation has
+an initial startup cost and can change floating-point rounding; use the same
+setting for all variants in a fresh comparison. Omitting the option retains
+eager execution. The harder-dataset configs enable compilation; historical
+experiment configs are unchanged. CUDA benchmarks and checkpoint/resume checks:
+`results/training_speed_20261101/COMPILE_REPORT.md`.
+
+For a harder exact-distance task, use
+`configs/graph_exact_distance_harder_one_hop.yaml`. It uses random 12-node,
+24-edge directed graphs with `negative_mode: reachable_wrong_hop`: YES targets
+have shortest distance k, while NO targets are reachable at another positive
+distance and have matched incoming/outgoing degrees. Both labels share a graph
+and source. For k > 1, direct edges are excluded from both labels. The requested
+distance is fixed per dataset; this mode rejects mixed-hop configs because the
+input does not encode a hop instruction. It measures shortest distance, not
+unrestricted reachability or existence of an arbitrary length-k walk.
+The two-hop counterpart is configured separately. Historical configs default to
+`negative_mode: unreachable` and retain their original data.
+
+The harder comparison includes standard, standard + SIGReg, and staircase
+concat + joint SIGReg at widths 16/32 and three seeds. All staircase added
+vectors are regularized. Dataset audits and the full protocol are recorded in
+`results/graph_exact_distance_harder_20261101/PROTOCOL.md`. This removes the
+identified component shortcut; it does not establish absence of every shortcut
+or assume a staircase advantage.
 
 The original configs keep the original flat vertex-token encoding and fixed
 training examples. New graph options are explicit and default to false, so

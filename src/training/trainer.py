@@ -19,6 +19,7 @@ from src.models import ModelConfig, TransformerClassifier
 from .evaluation import evaluate
 from .metrics import flop_estimate, parameter_count, sequence_positions
 from .sigreg import make_regularizer
+from .compilation import compile_transformer_blocks, begin_compiled_step
 
 
 def load_config(path):
@@ -110,9 +111,9 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
     config['model'].setdefault('readout_init',
                               checkpoint['config']['model'].get('readout_init', 'random')
                               if checkpoint is not None else 'random')
-    config['model'].setdefault('shift_start_layer',
-                              checkpoint['config']['model'].get('shift_start_layer', 0)
-                              if checkpoint is not None else 0)
+    if checkpoint is not None and 'shift_start_layer' in checkpoint['config']['model']:
+        config['model'].setdefault('shift_start_layer',
+                                  checkpoint['config']['model'].get('shift_start_layer', 0))
     t = config['training']
     regularizer_weight, regularizer = make_regularizer(t.get('regularizer'))
     if extend_to is not None:
@@ -126,8 +127,9 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
         t['schedule_steps'] = checkpoint['config']['training'].get('schedule_steps', previous_steps)
     if t.get('steps', 1000) < 1 or t.get('batch_size', 32) < 1 or t.get('eval_every', 100) < 1:
         raise ValueError('steps, batch_size and eval_every must be positive')
-    if regularizer is not None and t.get('batch_size', 32) < 2:
-        raise ValueError('Joint SIGReg requires a batch size of at least two')
+    if regularizer is not None and t.get('batch_size', 32) < regularizer.min_batch_size:
+        raise ValueError(f'{type(regularizer).__name__} requires a batch size of at least '
+                         f'{regularizer.min_batch_size}')
     if t.get('max_train_flops', math.inf) <= 0:
         raise ValueError('max_train_flops must be positive')
     seed = t.get('seed', 0)
@@ -145,6 +147,9 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
     model = TransformerClassifier.from_config(ModelConfig(**config['model']), datasets['train'].vocab_size,
                                   datasets['train'].num_classes,
                                   getattr(datasets['train'], 'token_factors', None)).to(device)
+    if regularizer is not None and model.transformer.readout_slots.num_slots < regularizer.min_slots:
+        raise ValueError(f'{type(regularizer).__name__} requires at least '
+                         f'{regularizer.min_slots} readout slots')
     optimizer = torch.optim.AdamW(model.parameters(), lr=t.get('lr', 3e-4),
                                   weight_decay=t.get('weight_decay', 0.01))
     batch_size = t.get('batch_size', 32)
@@ -184,7 +189,8 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
         saved_config['model'].setdefault('shift_init', 'learned')
         saved_config['model'].setdefault('readout', 'last')
         saved_config['model'].setdefault('readout_init', 'random')
-        saved_config['model'].setdefault('shift_start_layer', 0)
+        if 'shift_start_layer' in config['model']:
+            saved_config['model'].setdefault('shift_start_layer', 0)
         if extend_to is not None:
             saved_config['training']['steps'] = extend_to
             saved_config['training'].setdefault('schedule_steps', previous_steps)
@@ -215,6 +221,10 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
     if regularizer is not None:
         state.setdefault('regularizer_loss_sum', 0.0)
         state.setdefault('total_loss_sum', 0.0)
+    compilation = compile_transformer_blocks(
+        model, t, input_length=config['data'].get('sequence_length', 128),
+        dtype={'bfloat16': torch.bfloat16, 'float16': torch.float16,
+               'float32': torch.float32}[precision])
     (output / 'config.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
     hardware = {'device': str(device), 'precision': precision, 'torch': torch.__version__,
                 'name': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'CPU',
@@ -222,12 +232,18 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
                 'sequence_positions': sequence_positions(model, config['data'].get('sequence_length', 128)),
                 'step_cost': cost, 'planned_steps': steps,
                 'flop_method': 'dense matmul algorithmic estimate; backward=2*forward; not measured hardware FLOPs'}
+    if compilation['enabled']:
+        hardware['compilation'] = compilation
     if regularizer is not None:
         hardware['regularizer'] = t['regularizer']
         hardware['flop_method'] += '; includes regularizer projection, excludes trigonometry/reductions'
     write_json(output / 'run.json', hardware)
     augmented = getattr(datasets['train'].config, 'training_augmentation', False)
     augmentation = 'query+edge_order' if augmented else 'off'
+    if augmented and config['data'].get('query_resampling') is not None:
+        augmentation = '+'.join(name for name, key in
+                                (('query', 'query_resampling'), ('edge_order', 'edge_order_shuffling'))
+                                if config['data'][key]) or 'off'
     if config['data'].get('vertex_relabel_augmentation'):
         augmentation += '+vertex_relabel'
     print(f"task={config['data'].get('task', 'graph')} train={len(datasets['train'])} "
@@ -236,7 +252,8 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
           f"shift_init={model.config.shift_init} "
           f"readout={model.config.readout} "
           f"readout_init={model.config.readout_init} "
-          f"device={device} precision={precision}", flush=True)
+          f"device={device} precision={precision} "
+          f"compile={compilation.get('mode', 'eager')}", flush=True)
     if device.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(device)
 
@@ -257,6 +274,7 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
     for step in range(state['step'], limit):
         stopping_reason = None
         model.train()
+        begin_compiled_step(compilation, device)
         sync(device)
         started = time.perf_counter()
         if device.type == 'cuda':
@@ -307,12 +325,17 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
         state['train_correct'] += (logits.detach().argmax(-1) == targets).sum().item()
         state['train_count'] += targets.numel()
         if state['step'] % t.get('eval_every', 100) == 0 or state['step'] == steps:
-            metrics, _ = evaluate(model, datasets['validation'], device, batch_size, amp_context)
+            metrics, _ = evaluate(model, datasets['validation'], device, batch_size, amp_context,
+                                  compilation=compilation)
             improved = metrics['accuracy'] > state['best_validation_accuracy']
             state['best_validation_accuracy'] = max(state['best_validation_accuracy'], metrics['accuracy'])
             row = {'step': state['step'], 'train_loss': state['loss_sum'] / state['loss_count'],
                    'train_accuracy': state['train_correct'] / state['train_count'],
                    'validation_loss': metrics['loss'], 'validation_accuracy': metrics['accuracy'],
+                   'validation_prediction_counts': json.dumps(metrics['prediction_counts'], sort_keys=True),
+                   'validation_predicted_classes': len(metrics['prediction_counts']),
+                   'validation_majority_prediction_fraction':
+                       max(metrics['prediction_counts'].values()) / metrics['count'],
                    'lr': optimizer.param_groups[0]['lr'], 'train_flops_estimate': state['flops_estimate'],
                    'training_seconds': state['training_seconds'],
                    'gpu_seconds': state['gpu_seconds'] if device.type == 'cuda' else None,
@@ -358,12 +381,17 @@ def evaluate_checkpoint(checkpoint_path, split='test', data_overrides=None, outp
     config = copy.deepcopy(checkpoint['config'])
     if data_overrides:
         config['data'].update(data_overrides)
-    device, amp_context, _, _ = runtime(config['training'])
+    device, amp_context, _, precision = runtime(config['training'])
     dataset = make_dataset(config['data'], split)
     model = TransformerClassifier.from_config(ModelConfig.from_checkpoint(config['model']), dataset.vocab_size, dataset.num_classes,
                                   getattr(dataset, 'token_factors', None)).to(device)
     model.load_state_dict(checkpoint['model'])
-    metrics, records = evaluate(model, dataset, device, config['training'].get('batch_size', 32), amp_context)
+    compilation = compile_transformer_blocks(
+        model, config['training'], input_length=config['data'].get('sequence_length', 128),
+        dtype={'bfloat16': torch.bfloat16, 'float16': torch.float16,
+               'float32': torch.float32}[precision])
+    metrics, records = evaluate(model, dataset, device, config['training'].get('batch_size', 32), amp_context,
+                                compilation=compilation)
     # Validation selection does not refund the compute used to finish the run.
     consumed = checkpoint['state']
     last_path = checkpoint_path.parent / 'last.pt'
@@ -374,6 +402,7 @@ def evaluate_checkpoint(checkpoint_path, split='test', data_overrides=None, outp
             saved_config['model'].setdefault('shift_init', 'learned')
             saved_config['model'].setdefault('readout', 'last')
             saved_config['model'].setdefault('readout_init', 'random')
+            saved_config['model'].setdefault('shift_start_layer', 0)
         if last_config == selected_config and last['fingerprints'] == checkpoint['fingerprints']:
             consumed = last['state']
     result = {'architecture': config['model']['architecture'], 'seed': config['training'].get('seed', 0),
@@ -388,6 +417,8 @@ def evaluate_checkpoint(checkpoint_path, split='test', data_overrides=None, outp
               'examples_per_second': consumed['examples_seen'] / max(consumed['training_seconds'], 1e-9),
               'split': split, 'dataset_fingerprint': dataset_digest(dataset), 'metrics': metrics,
               'data_overrides': data_overrides or {}}
+    if compilation['enabled']:
+        result['compilation'] = compilation
     output = Path(output) if output else checkpoint_path.parent / f'{split}.json'
     write_json(output, result)
     write_json(output.with_name(output.stem + '_predictions.json'), records)

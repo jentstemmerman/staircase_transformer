@@ -41,6 +41,7 @@ def distances(n, edges, source):
 @dataclass
 class GraphConfig:
     family: str = 'paired_components'
+    negative_mode: str = 'unreachable'
     seed: int = 1729
     train_size: int = 2048
     validation_size: int = 512
@@ -52,11 +53,29 @@ class GraphConfig:
     order: str = 'random'
     orderings: int = 1
     training_augmentation: bool = False
+    query_resampling: bool | None = None
+    edge_order_shuffling: bool | None = None
     edge_markers: bool = False
     typed_vertices: bool = False
     edge_tokens: bool = False
     query_tag: bool = False
     max_generation_attempts: int | None = None
+
+
+def matched_negative_targets(config, reachable, target, indegree, outdegree, hop):
+    """Degree-matched negatives, optionally reachable at a wrong shortest distance.
+
+    For multi-hop tasks both labels exclude direct edges, preventing direct-edge
+    presence from distinguishing them. This is shortest distance, not length-k walks.
+    """
+    def eligible(vertex):
+        if config.negative_mode == 'unreachable':
+            return vertex not in reachable
+        distance = reachable.get(vertex)
+        return (distance is not None and distance > 0 and distance != hop
+                and (hop == 1 or distance > 1))
+    return [v for v in range(config.n_vertices) if eligible(v)
+            and indegree[v] == indegree[target] and outdegree[v] == outdegree[target]]
 
 
 class GraphReachability(Dataset):
@@ -69,6 +88,12 @@ class GraphReachability(Dataset):
             raise ValueError('Unknown split')
         if c.family not in ('paired_components', 'random'):
             raise ValueError('family must be paired_components or random')
+        if c.negative_mode not in ('unreachable', 'reachable_wrong_hop'):
+            raise ValueError('Unknown negative_mode')
+        if c.negative_mode == 'reachable_wrong_hop' and c.family != 'random':
+            raise ValueError('reachable_wrong_hop requires family=random')
+        if c.negative_mode == 'reachable_wrong_hop' and len(c.hops) != 1:
+            raise ValueError('Wrong-hop tasks require one fixed query distance per dataset')
         if c.n_vertices < 4:
             raise ValueError('n_vertices must be at least 4')
         m = c.n_vertices // 2
@@ -89,6 +114,14 @@ class GraphReachability(Dataset):
             raise ValueError('sequence_length must fit all edges and the query')
         if c.order not in ('random', 'path_first', 'path_last', 'reverse_path'):
             raise ValueError('Unknown edge ordering')
+        controls = (c.query_resampling, c.edge_order_shuffling)
+        if any(value is not None and type(value) is not bool for value in controls):
+            raise ValueError('Augmentation controls must be bool or None')
+        if any(value is not None for value in controls):
+            if any(value is None for value in controls):
+                raise ValueError('Set both augmentation controls explicitly')
+            if not c.training_augmentation or c.order != 'random':
+                raise ValueError('Explicit augmentation controls require training_augmentation and random order')
         size = getattr(c, split + '_size')
         if size < 2 or size % 2 or c.orderings < 1:
             raise ValueError('Split sizes must be positive even numbers, orderings >= 1')
@@ -150,9 +183,8 @@ class GraphReachability(Dataset):
                 for a, b in template:
                     outdegree[a] += 1
                     indegree[b] += 1
-                negative_targets = [v for v in range(c.n_vertices) if v not in reachable
-                                    and indegree[v] == indegree[target]
-                                    and outdegree[v] == outdegree[target]]
+                negative_targets = matched_negative_targets(c, reachable, target,
+                                                           indegree, outdegree, hop)
                 if not negative_targets:
                     continue
                 negative = rng.choice(negative_targets)
@@ -191,7 +223,7 @@ class GraphReachability(Dataset):
                     tokens = self.encode(arranged, labels[source], goal)
                     pair.append({'tokens': torch.tensor(tokens), 'label': answer,
                                  'metadata': {'graph_id': identity, 'hops': hop,
-                                              'actual_hops': hop if answer else -1,
+                                              'actual_hops': hop if answer else reachable.get(negative, -1),
                                               'input_length': c.sequence_length,
                                               'order': c.order, 'ordering': ordering,
                                               'n_edges': len(edges), 'source': labels[source],
@@ -234,6 +266,29 @@ class GraphReachability(Dataset):
         return sorted(edges) if sort else edges
 
     def sample_training(self, index, nonce):
+        """Independently intervene on queries and edge order, or replay legacy RNG.
+
+        Omitted controls retain the original joint-augmentation stream exactly.
+        Explicit controls share query draws across query-only/both and edge
+        permutations across shuffle-only/both for identical indices/nonces.
+        """
+        c = self.config
+        if c.query_resampling is None and c.edge_order_shuffling is None:
+            return self._sample_joint_training(index, nonce)
+        if self.split != 'train':
+            raise ValueError('Augmentation is restricted to training graphs')
+        original = self.examples[index]
+        if not c.query_resampling and not c.edge_order_shuffling:
+            return original
+        queried = self._sample_joint_training(index, nonce) if c.query_resampling else original
+        meta = queried['metadata']
+        arranged = self.decode_edges(original['tokens'], sort=False)
+        if c.edge_order_shuffling:
+            random.Random(nonce ^ 0x5EED0D3).shuffle(arranged)
+        return {'tokens': torch.tensor(self.encode(arranged, meta['source'], meta['target'])),
+                'label': original['label'], 'metadata': dict(meta, augmented=True)}
+
+    def _sample_joint_training(self, index, nonce):
         """Fresh query and serialization on an existing training graph.
 
         No vertex relabeling: that could map a training graph into a held-out
@@ -261,9 +316,8 @@ class GraphReachability(Dataset):
                 for target, hop in sorted(reachable.items()):
                     if hop != meta['hops']:
                         continue
-                    negatives = [v for v in range(n) if v not in reachable
-                                 and indegree[v] == indegree[target]
-                                 and outdegree[v] == outdegree[target]]
+                    negatives = matched_negative_targets(self.config, reachable, target,
+                                                         indegree, outdegree, hop)
                     if negatives:
                         queries.append((source, target, negatives))
             self._query_cache[key] = edges, queries
@@ -291,8 +345,12 @@ class GraphReachability(Dataset):
                 arranged = irrelevant + (list(reversed(path))
                                          if self.config.order == 'reverse_path' else path)
         tokens = self.encode(arranged, source, target)
+        actual_hops = (distances(self.config.n_vertices, edges, source)[target]
+                       if self.config.negative_mode == 'reachable_wrong_hop'
+                       else meta['actual_hops'])
         return {'tokens': torch.tensor(tokens), 'label': original['label'],
-                'metadata': dict(meta, source=source, target=target, augmented=True)}
+                'metadata': dict(meta, source=source, target=target, augmented=True,
+                                 actual_hops=actual_hops)}
 
 
 def collate(examples):

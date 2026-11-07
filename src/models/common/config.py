@@ -18,6 +18,9 @@ class ModelConfig:
     shift_start_layer: int = 0
     readout: str = 'last'
     readout_init: str = 'random'
+    classifier_head: str = 'linear'
+    # Zero selects d_model for the MLP hidden width.
+    classifier_hidden_dim: int = 0
     shared_scratchpad: bool = False
     scratchpad_init: str = 'normal'
 

@@ -1,5 +1,7 @@
 """Explicit algorithmic FLOP estimates, never presented as hardware measurements."""
 
+from torch import nn
+
 
 def parameter_count(model):
     return sum(p.numel() for p in model.parameters())
@@ -20,5 +22,6 @@ def flop_estimate(model, batch_size, input_length):
     c = model.config
     n, d, f = sequence_positions(model, input_length), c.d_model, c.d_ff
     forward = batch_size * c.n_layers * (8 * n * d * d + 4 * n * d * f + 4 * n * n * d)
-    forward += 2 * batch_size * model.classifier.in_features * model.classifier.out_features
+    forward += sum(2 * batch_size * layer.in_features * layer.out_features
+                   for layer in model.classifier.modules() if isinstance(layer, nn.Linear))
     return {'forward_flops_estimate': forward, 'train_flops_estimate': 3 * forward}

@@ -5,15 +5,18 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from src.benchmarks.graph_reachability import collate
+from .compilation import begin_compiled_step
 
 
 @torch.no_grad()
-def evaluate(model, dataset, device, batch_size=64, amp_context=None):
+def evaluate(model, dataset, device, batch_size=64, amp_context=None, compilation=None):
     model.eval()
     records, total_loss = [], 0.0
     groups = defaultdict(lambda: [0, 0])
     from contextlib import nullcontext
     for tokens, targets, metadata in DataLoader(dataset, batch_size=batch_size, collate_fn=collate):
+        if compilation is not None:
+            begin_compiled_step(compilation, device)
         tokens, targets = tokens.to(device), targets.to(device)
         with amp_context() if amp_context else nullcontext():
             logits = model(tokens)

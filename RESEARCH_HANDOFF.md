@@ -1,6 +1,582 @@
 # SCT research handoff
 
-Last updated: 2026-10-31. Workspace: `/home/jents/staircase_transformer`.
+Last updated: 2026-11-06. Workspace: `/home/jents/staircase_transformer`.
+
+## Completed: RoPE numerical/indexing audit (2026-11-07)
+
+User asked whether positional encoding is faulty. Independent CPU float64 complex
+rotation reference checked length26,head widths8/32/128/256,FP32/BF16. All pass;
+FP32 relative L2<1e-6,BF16~0.23–0.25%. Relative phase identity,position0 identity,
+uniform staircase shift score invariance,correct lower-triangular mask,final
+query visibility of all inputs and future-token isolation pass. Six shift index
+transitions correct. RoPE applies to freshQ/K at current slots every block;
+no KV cache or repeated rotation of cached keys. No implementation bug found.
+
+Artifacts: `results/rope_audit_20261107`, audit.py/audit.json/REPORT.md. CPU
+checks do not establish fresh CUDA/Inductor correctness or best learning bias.
+RoPE imposes relative serialization-position signals on arbitrarily ordered
+edges; possible learning disadvantage remains a hypothesis. A position:none
+ablation with the same causal mask could test it but would not eliminate all
+order effects. No new training launched or queued. The prior raw-token data
+audit did not cover positional encoding; findings must be kept separate.
+
+## Completed: independent raw-token data audit (2026-11-07)
+
+User questioned whether the data is faulty after repeated two-hop failures.
+Ran a new independent oracle directly on model token IDs, without generator
+encode/decode/distances/label helpers: set-intersection two-hop prediction plus
+separate frontier-distance cross-check. Checked all327680 fixed training inputs,
+all2048 validation inputs and20000 augmented presentations selected every64th
+step from actual40000-step sampler/nonce replay. Total349728 checks,100%
+label agreement,zero conflicting semantic labels,zero query/distance metadata
+errors,zero unreachable or direct-edge negatives. Inputs include full graph/query.
+Graph train/validation disjointness and paired degree/label matching passed;
+full split fingerprints match archived experiment audit. Generator/factory/trainer
+source hashes match the actual experiment snapshot. No test inference or neural
+training. Three focused tests passed (known raw-input graphs,malformed inputs,
+tiny end-to-end audit).
+
+Artifacts: `results/graph_exact_distance_independent_data_audit_20261107`,
+REPORT.md/audit.json; reusable code `src/analysis/independent_two_hop_audit.py`,
+tests `tests/test_independent_two_hop_audit.py`. No dataset/model bug demonstrated.
+This verifies deterministic solvability and label/serialization consistency,
+not absence of every possible sampling-distribution issue or suitability of
+embedding/attention/optimizer for learning. Earlier audits reused generator
+helpers; new check addresses that shared-implementation blind spot. Model uses
+separate source/destination embedding tables, which may make cross-role vertex
+identity alignment a learning burden; this is a hypothesis, not a diagnosed cause
+or missing-information bug. No new training experiment launched or queued.
+
+## Completed: 327680-example replacement sweep (2026-11-07)
+
+All6 runs completed40000steps on327680base examples; widths512/1024,three
+models,seed0. Final2048-example validation plain/batch-SIGReg/staircase:
+width512=50.00/50.00/49.56%;width1024=50.00/50.00/49.90%. Best selected
+validation50.20–51.71%; no reliable two-hop learning. No test inference.
+Nothing running/queued. Earlier smaller sweep remains user-stopped.
+
+Output: `results/graph_exact_distance_two_hop_more_data_327680_20261106`.
+REPORT.md/results.json preserve all6 full-budget outcomes; CONCLUSION.md
+records failed scaling result. User reacted "nothing again"; no new experiment
+authorized by that message. Do not start another scaling sweep automatically.
+Failure under fixed LR/architecture/one seed does not prove impossibility or
+diagnose a cause. Prior running notes below are historical.
+
+## Running: replacement327680-example sweep (2026-11-06)
+
+After explicitly stopping the prior12-cell sweep, user requested starting the
+larger-data replacement. Detached CUDA worker **PID144335** successfully launched
+via `src.training.width_data_sweep`, frozen config
+`results/graph_exact_distance_two_hop_more_data_327680_20261106/base_config.yaml`,
+output `results/graph_exact_distance_two_hop_more_data_327680_20261106`.
+Log output path plus `.launch.log`. **Do not duplicate this worker.**
+Status running,active train_327680,first cell width_512/standard_seed0.
+
+Six fresh runs:327680 base examples, widths512/1024,three variants (normal,
+normal+batch JointSIGReg,staircase+PerExampleSIGReg),seed0,40000steps each,
+batch32. Both augmentation components enabled. Same2048 fixed unseen validation
+examples as stopped sweep,final validation primary,best validation secondary;
+eval/checkpoint every2000,no early stopping,no test inference. Other settings
+unchanged (12layers,4heads,FF2*width,LR .001,weight decay .01,clip1,warmup30,
+BF16/compiled). Fourfold data and steps relative81920/10000 gives same3.9
+presentations/base example; this changes both data and compute, not data alone.
+
+Before launch verified prepared full audit (327680train,2048validation,disjoint
+splits),six-cell plan,frozen config and all source/snapshot hashes. Protocol
+saved in output. Width1024GPU memory check from previous prep remains valid.
+Per-size childstatus tracks6cells; root tracksone data stage; log per2000steps.
+Source guards and checkpoint resume active. Preserve all prior results. Prior
+PID140966 sweep remains user-stopped; **do not restart it**. No worker queued.
+
+## Stopped: larger-width/data sweep by user request (2026-11-06)
+
+User said "no stop the current one" while a327680-example extension was being
+prepared. Sent SIGINT to current CUDA workerPID140966; received KeyboardInterrupt,
+child state interrupted, root normalized to interrupted with explicit user stop
+reason. **Do not resume automatically.** One cell completed:train20480,width512,
+plain normal,10000steps,final validation49.8%; second cell normal+SIGReg saved
+partial history/checkpoints; others untrained. All artifacts preserved at
+`results/graph_exact_distance_two_hop_large_width_data_sweep_20261106`.
+STOPPED.md documents interruption. Do not treat as completed12-run sweep.
+
+Before this steering, larger data preparation had begun: config
+`configs/graph_exact_distance_two_hop_more_data_327680.yaml`, output
+`results/graph_exact_distance_two_hop_more_data_327680_20261106`, widths512/1024,
+327680examples,40000steps (fourfold data and steps vs81920/10000),three variants,
+2048validation,seed0. **No larger-data GPU worker launched or queued.**
+Preparation is CPU-only. No change to active source files was made, preserving
+the stopped worker's source snapshots. Previous running notes are historical.
+
+## Running: larger embedding width plus dataset-size sweep (2026-11-06)
+
+User requested a new test combining even larger embedding dimensions with larger
+datasets, emphasizing validation. Detached CUDA worker **PID140966**, module
+`src.training.width_data_sweep`, output
+`results/graph_exact_distance_two_hop_large_width_data_sweep_20261106`.
+Log output path plus `.launch.log`, frozen config output/base_config.yaml;
+source config `configs/graph_exact_distance_two_hop_large_width_data_sweep.yaml`.
+**Do not duplicate worker.** Status running, active train_20480, first cell
+width_512/standard_seed0. Grid widths512/1024 x train sizes20480/81920 x3 models
+(plain normal, normal+batch JointSIGReg, staircase+PerExampleSIGReg),seed0,
+12 fresh full10000-step runs. No further grid queued.
+
+Validation is primary: expanded to2048 fixed unseen examples, shared across
+all new cells. Root report shows FINAL validation first, best validation second;
+training metrics retained as diagnostics. eval/checkpoint_every500 (20evals),
+no early stopping, no test inference. Expanded validation differs from historical
+64-example summaries; do not compare them as identical sets.12layers,4heads,
+FF2*d_model,same regularizers/optimizer/LR .001/batch32/warmup30/clip1,
+BF16 and compiled blocks. Both independent augmentation controls enabled,
+same explicit component RNG as factorial study. Larger datasets receive fewer
+repeat presentations (320000 total/run:15.6 vs3.9 visits per base example).
+One seed,exploratory; no LR retuning or fixed-epoch scaling in this grid.
+
+Full preflight audits at both sizes verify labels,matching degrees,split isolation,
+128augmented samples,nested train graphs and identical validation. Source
+snapshots/config/plans frozen before launch. CPU2width x2size end-to-end smoke
+passed. Actual CUDA/BF16/compiled3-step width1024 checks passed for all3variants,
+about100.8M parameters each,peak allocated VRAM2.0/2.4/2.8GB. Smoke outputs in
+output/gpu_smoke and gpu_smoke_results.json, excluded from12 scientific runs.
+Do not infer scientific accuracy from3-step smoke. Disk has ample capacity.
+
+Root status tracks dataset sizes; per-size status tracks6 cells. Root report
+updates per completed size; child report updates per cell, live log per500steps.
+Resume from frozen config with --resume if genuinely interrupted; trial-boundary
+source guards enforced. Preserve all past results. Gaming contention is accepted.
+
+## Completed: independent augmentation factorial (2026-11-06)
+
+All12 runs finished10000steps:2048 examples,width128,seed0,four augmentation
+arms,three models. Final online training accuracy plain/batch-SIGReg/staircase:
+neither100/100/100%; shuffle-only99.88/100/100%; query-only63.88/99.28/94.94%;
+both53.66/60.44/69.66%. Shuffling alone permits fitting fixed queries; query
+resampling alone is harder for plain normal, while regularized models fit much
+better. Combining both sharply reduces fitting for all3 under this seed/budget.
+This is an interaction finding, not universal architecture incapacity.
+
+Final validation35.94–50.00% on64 unseen examples; no arm generalizes reliably.
+One seed, no test inference. Report online versus full fixed-training replay
+separately; online is last100 steps, not exhaustive augmented-query coverage.
+Output: `results/graph_exact_distance_two_hop_augmentation_factorial_20261106`.
+REPORT.md/results.json contain all12 results; CONCLUSION.md interprets effects;
+COMPLETED.json verifies12 full budgets, configs/selection, source snapshots.
+Nothing running/queued. Optional more data remains user-authorized if useful,
+but no new increase chosen: prior tenfold joint-data increase failed and these
+results do not identify data volume as the remedy. Prior running notes below
+are historical; do not duplicate completed workers.
+
+## Running: independent augmentation factorial (2026-11-06)
+
+User authorized the four-arm comparison, and optional more examples if useful.
+Detached CUDA worker **PID119686**, module `src.training.augmentation_factorial`,
+output `results/graph_exact_distance_two_hop_augmentation_factorial_20261106`.
+Log is output path plus `.launch.log`; frozen config output/base_config.yaml,
+source config `configs/graph_exact_distance_two_hop_augmentation_factorial.yaml`.
+Status running, active neither. **Do not duplicate worker.** Twelve fresh runs:
+2048 base examples,width128,seed0, three model variants, four arms neither /
+shuffle_only / query_only / both. Full10000step budgets, no early stopping,
+same64-example validation, no test inference. Fixed controls rerun fresh to
+match update budgets; previous early-stopped results are preserved.
+
+GraphConfig now accepts query_resampling and edge_order_shuffling, both bool
+or both omitted. Omitted fields preserve original joint stream exactly. Explicit
+controls require training_augmentation=True and order=random. Neither returns
+original samples; shuffle-only changes only original edge serialization;
+query-only retains original edge ordering. Both uses identical component draws
+to single arms at matched index/nonce. Query sampler retains historical draws;
+separate edge RNG nonce XOR0x5EED0D3. Explicit combined permutation stream differs
+from old legacy joint runs by design; do not reuse those as factorial controls.
+No vertex relabeling. Training log prints actual active augmentation components.
+
+All113 tests completed:111 passed, two CUDA skips; full log copied to output.
+New tests cover component independence, nontrivial changes, labels/graph identities,
+full data audits, invalid controls and exact query-only resume. Separate archived
+implementation replay matched96 legacy augmented samples exactly; CPU full
+four-arm/three-model smoke passed. Prepared all4 full audits, configs, source
+snapshots and plans before launch.256 cross-arm samples verify matched streams;
+base split fingerprints identical. Per-arm source guards check trial boundaries.
+
+Root status tracks arms; child status tracks3 runs. Root report includes best/
+final validation, final online training and fixed-set replay; updated per arm.
+No larger-data run queued: previous tenfold joint augmentation failed, so isolate
+components first. User permits extra examples if results justify them; this is
+optional authorization, not a required queued stage. One seed/small validation
+limits inference. Gaming contention does not justify stopping/restarting/retuning.
+
+## Completed: augmentation check and tenfold fallback (2026-11-06)
+
+All6 runs completed10000steps. Augmented2048 stage failed95% validation gate,
+automatically triggering all3 augmented20480 runs; larger stage also failed.
+Nothing running or queued. Width128,seed0, same64 validation examples throughout.
+2048 final validation plain/batch-SIGReg/staircase:48.44/46.88/45.31%; final
+online augmented training57.53/65.47/55.72%; fixed training replay61.08/63.23/55.66%.
+20480 final validation51.56/48.44/50.00%; online training49.50/50.31/48.91%;
+fixed replay50.12/50.07/49.91%. Best validation57–64% across runs does not
+establish reliable learning (100 evaluation selections on64 examples).
+
+Matched fixed2048 controls reached100% training; enabling query+order augmentation
+prevents that fit under this budget. This does not isolate query resampling versus
+edge-order changes. Tenfold examples did not help under fixed10000updates, which
+also reduces exposures per base example. One seed; no test inference. No proof
+of model incapacity or universal data-scaling failure.
+
+Output: `results/graph_exact_distance_two_hop_augmentation_followup_20261106`.
+REPORT.md/results.json preserve all6 results; COMPLETED.json verifies full budgets,
+checkpoint/config/selection and source/snapshot hashes. Prior running notes are
+historical. No further experiment requested or launched.
+
+## Running: augmented2048 with authorized tenfold fallback (2026-11-06)
+
+User explicitly authorized enabling augmentation at2048 examples, then increasing
+examples tenfold if unsuccessful. Detached CUDA worker **PID108274**, module
+`src.training.augmentation_followup`, output
+`results/graph_exact_distance_two_hop_augmentation_followup_20261106`.
+Log: output path plus `.launch.log`. Frozen config in output/base_config.yaml;
+source config `configs/graph_exact_distance_two_hop_augmentation_followup.yaml`.
+Status running, active train_2048. **Do not duplicate worker or request another
+approval for the already-authorized conditional20480 stage.**
+
+Three variants per stage: plain normal, normal+batch JointSIGReg, staircase+
+PerExampleSIGReg. Width128, seed0, same latest task/model/optimizer/regularizer
+settings. Each run receives full10000-step budget, augmentation enabled. First
+stage differs from archived fixed2048 effective configs ONLY in augmentation.
+If no first-stage variant reaches95% best validation across its declared seeds
+(seed0 here), automatically run all three fresh variants at20480 examples.
+If any variant passes, skip larger stage. Never start fallback on failure or
+incomplete data. Resume is checkpoint-aware; source guards enforced per trial.
+
+Both stages prepared and audited before launch: nested training prefixes,
+fixed64-example validation, matching degrees/labels, disjoint graph splits and
+128 augmented examples checked per stage. No test inference. Sources/config/
+plan/audit in each stage directory. Conditional tenfold CPU smoke passed.
+Root status tracks stages, per-stage status tracks3 runs. Root report updates
+after a stage, per-stage report updates per run; live log has step metrics.
+
+Operational success gate is exploratory, not reliable generalization proof:
+one seed,64 validation examples. Report best/final validation, final online
+augmented training and full fixed training-set replay separately. Larger data
+uses same10000 updates, so per-example repeats decrease tenfold. Archived
+fixed controls stopped upon perfect fit; new augmented runs do not early-stop.
+Gaming contention is accepted and not grounds for retuning/restarting.
+
+## Completed: fixed training-set size diagnostic (2026-11-06)
+
+All9 runs completed: train sizes128/512/2048, width128, seed0, three variants.
+**Every model fits every fixed training example at100% accuracy at every size.**
+Steps for plain/batch-SIGReg/staircase-per-example:128=500/500/500;
+512=1700/1400/1000;2048=5300/8100/5300. No augmentation, same64 validation
+examples throughout; final validation45.31–59.38%, no consistent scaling gain.
+No test inference. Tiny32 and augmented width-sweep results remain preserved.
+
+Output: `results/graph_exact_distance_two_hop_fixed_size_sweep_20261106`.
+REPORT.md/results.json hold all9 scores; CONCLUSION.md interprets limitations;
+COMPLETED.json verifies9 checkpoints, train counts/scores, dataset fingerprints,
+shared validation, identical sources/snapshots across sizes. Status complete,
+active null; no worker needs resuming. Do not duplicate completed work.
+This shows memorization capacity up to2048 fixed examples, not reliable two-hop
+reasoning. Prior augmented runs used4096 examples, so size and augmentation
+are not isolated across studies. A matched2048 augmentation-on control could
+isolate augmentation next; no follow-up has been requested or launched.
+
+## Running: fixed training-set size diagnostic (2026-11-06)
+
+User approved increasing fixed dataset size before adding augmentation. Detached
+CUDA worker **PID 79178**, module `src.training.fixed_size_sweep`, config
+`configs/graph_exact_distance_two_hop_fixed_size_sweep.yaml`, output
+`results/graph_exact_distance_two_hop_fixed_size_sweep_20261106`, log output path
+plus `.launch.log`. Nine fresh runs: train sizes128/512/2048, width128, seed0,
+plain normal / normal+batch JointSIGReg / staircase+PerExampleSIGReg. All other
+settings and stopping rule match tiny32 diagnostic: max10,000 steps, stop after
+three consecutive100-step intervals with100% online accuracy; evaluate last.pt
+on every fixed training example and the same64-example unseen validation set.
+No test inference; validation is descriptive, not checkpoint selection.
+
+Full-grid preflight verified nested training prefixes and fixed validation
+fingerprint; two-size CPU end-to-end smoke passed. Per-size full label/split/
+augmentation audits and source snapshots saved by worker; source guards apply
+within each size. Root status tracks completed sizes; per-size status tracks
+model runs; live log has step metrics. Existing tiny32 results remain intact.
+Single-seed diagnostic, fixed step budget means examples receive different
+numbers of updates;64-example validation is noisy. Do not claim memorization
+proves multi-hop reasoning. **Do not duplicate the worker.**
+
+## Completed: tiny fixed-data two-hop diagnostic (2026-11-06)
+
+All three models memorized all32 fixed training examples: exact final training
+accuracy100% for plain normal, normal+batch JointSIGReg, staircase+PerExampleSIGReg.
+All stopped at400 steps after three consecutive100-step intervals with100%
+online training accuracy. Width128, seed0; query/order augmentation disabled.
+Validation remains near chance (see report), so this demonstrates memorization
+capacity and functioning optimization on tiny fixed data, not learned two-hop
+reasoning or generalization. No test inference. Dataset fingerprints, checkpoints,
+source/snapshot hashes verified in COMPLETED.json. No diagnostic worker remains.
+Output: `results/graph_exact_distance_two_hop_tiny_overfit_20261106`.
+This supersedes running notes below. Next work has not been selected or launched.
+
+## Running: tiny fixed-data two-hop diagnostic (2026-11-06)
+
+User approved checking whether models can overfit a tiny fixed two-hop dataset.
+Detached CUDA worker **PID 76696**, module `src.training.tiny_overfit`, config
+`configs/graph_exact_distance_two_hop_tiny_overfit.yaml`, output
+`results/graph_exact_distance_two_hop_tiny_overfit_20261106`; log is output path
+plus `.launch.log`. Three variants: plain normal, normal+batch JointSIGReg,
+staircase+PerExampleSIGReg; width128, seed0, 32 fixed training examples /16 graph
+pairs, no training augmentation. Same task/optimizer/regularizer settings as
+completed width sweep; up to10,000 steps, early stopping after three consecutive
+100-step intervals at 100% online train accuracy. Final last.pt is evaluated on
+all32 fixed training examples and64 validation examples. Validation does not
+select the diagnostic checkpoint. No test inference. Single seed; memorization
+is not evidence of multi-hop generalization. Do not duplicate the worker.
+Three-variant CPU smoke verified full training evaluation, no test inference,
+and stopping rule. Sources/config/audit/plan saved by worker.
+
+## Completed: two-hop width comparison (2026-11-06)
+
+All36 runs completed10,000 steps. No variant/width passes. Best validation group
+means53.45–55.60%; final validation means across widths/seeds: plain51.01%,
+normal+batch SIGReg50.86%, staircase+per-example50.70%. Final online training
+means54.00%,54.62%,52.32%, respectively. Width32–256 did not yield reliable
+learning under fixed LR/settings; do not claim representational impossibility.
+No test inference. Results/report/status in
+`results/graph_exact_distance_two_hop_width_comparison_20261106`.
+Earlier running/prepared notes below are historical; no width worker needs resuming.
+
+## Running: two-hop normal-transformer width comparison (2026-11-06)
+
+User explicitly requested retrying the launch. Detached CUDA worker **PID 39820**
+started successfully using `src.training.validation_width_sweep`, frozen config
+`results/graph_exact_distance_two_hop_width_comparison_20261106/base_config.yaml`,
+with `--resume --detach`. Status reports running, first active cell
+`width_32/standard_seed0`, total 36. **Do not duplicate the worker.** This
+supersedes rejected-launch notes below. Log:
+`results/graph_exact_distance_two_hop_width_comparison_20261106.launch.log`.
+
+Grid: two-hop exact-distance data, widths32/64/128/256, seeds0/1/2, 10,000 steps
+per run, plain normal / normal+batch JointSIGReg / staircase+PerExampleSIGReg.
+Validation only, no test inference. Frozen protocol, config, source snapshots,
+plan and audit are in the output. Resume only if genuinely interrupted; accept
+gaming-related slowdowns without restarting or retuning.
+
+## Prepared: two-hop normal-transformer width comparison (2026-11-06)
+
+User requested adding normal-transformer comparison to the prepared multi-hop
+width sweep. New plan supersedes the staircase-only preparation: widths
+32/64/128/256, seeds 0/1/2, 10,000 steps each, three variants (36 runs): plain
+normal causal transformer, normal + batch JointSIGReg, staircase concat +
+PerExampleSIGReg. Both regularizers weight .03, projections1024, knots17.
+Normal batch regularization acts on its last vector across examples; staircase
+regularization acts across six slots within each example. Common data/model/
+optimizer settings match. No test inference. Nine focused tests passed,
+including tiny full three-variant training and exact data fingerprint matching.
+
+Config: `configs/graph_exact_distance_two_hop_width_comparison.yaml`.
+Output: `results/graph_exact_distance_two_hop_width_comparison_20261106`.
+Full audit, protocol, 36-cell plan, frozen config and finalized source snapshot
+are saved. **Updated GPU launch was rejected at the permission layer. No worker
+started.** Status prepared, zero completed, active null. Original staircase-only
+preparation is superseded and its source guard no longer matches live sources;
+use only this newer comparison plan if launch is later authorized.
+
+Planner now explicitly removes inherited regularization from plain normal runs
+and supports independent `study.standard_regularizer`. Trial reader accepts
+unregularized histories without requiring a regularizer loss column. Historical
+regularized plans retain their defaults. No previous checkpoints were modified.
+
+## Prepared: two-hop per-example SIGReg width sweep (2026-11-06)
+
+User requested multi-hop and an embedding-depth sweep beyond 32. Interpreted
+embedding depth as d_model (vector width), holding 12 layers fixed. Prepared
+widths **32/64/128/256**, seeds 0/1/2, 10,000 steps each: 12 staircase concat
+runs with latest PerExampleSIGReg settings. No normal baselines or higher-hop
+runs included. Validation only; no test inference. All seed groups must complete
+before declaring >=95% validation success at a width.
+
+**GPU launch was rejected at the permission layer. No worker started.**
+Output is prepared, active null, zero completed. Do not claim it is running.
+Config: `configs/graph_exact_distance_two_hop_per_example_width_sweep.yaml`.
+Output: `results/graph_exact_distance_two_hop_per_example_width_sweep_20261106`.
+Runner: `src/training/validation_width_sweep.py` supports source guards, snapshots,
+checkpoint resume, detached execution and validation-only reports. Full data
+audit passed (both shortcut baselines 50%); 10 focused tests passed, including
+new runner end-to-end and completed-run resume. `PROTOCOL.md`, frozen config,
+12-cell plan, source snapshots and audit are in the output. Existing results
+remain preserved. To launch after authorization, use the frozen config with
+`--resume --detach`; the output is already prepared and must not be overwritten.
+
+## Latest: per-example slot Gaussian regularization (2026-11-06)
+
+Read **[HANDOFF_PER_EXAMPLE_SIGREG.md](HANDOFF_PER_EXAMPLE_SIGREG.md)** first for
+the latest user intent, implementation, defaults, verified results, and artifact
+paths. `PerExampleSIGReg` regularizes slot vectors within each example; it is
+distinct from `JointSIGReg`, which concatenates slots and regularizes across the
+batch. `train.py` now defaults to width-32 staircase + per-example SIGReg.
+
+Completed two widths and three seeds at 10,000 steps: width 32 improves from
+57.55% ± 3.69% joint validation to **89.32% ± 4.20%** per-example; width 16
+improves only from 53.52% to 55.34%. Normal-transformer references already exist:
+width 32 plain **76.95% ± 14.29%**, normal + batch SIGReg **98.96% ± 1.47%**.
+These are one-hop direct-edge prediction results, not multi-hop results. The new
+runs have no held-out test evaluation. All experiments and audits are complete;
+no worker or experiment is active or queued. The user most recently requested a
+handoff, not another training run. Older negative joint-LR conclusions below
+remain valid for those historical runs and should not override these new results.
+
+## Completed: staircase + SIGReg learning-rate tuning (2026-11-05)
+
+**Final outcome: unsuccessful at recovering reliable learning.** All 30 cells
+finished their full 10,000-step budgets (24 fresh, six original references).
+Status is complete, active null, all 12 reference checkpoint SHA hashes verified
+unchanged, and no new test inference was performed. No worker needs resuming.
+Validation-selected LR: width16 **0.003**, mean validation **54.30% ± 0.90%**;
+width32 **0.001**, **57.55% ± 3.69%**. No LR passes 95% across all seeds.
+Width16 improves only 0.78 percentage points over its original LR; width32
+retains the original rate. Do not claim this fixes the optimization difficulty,
+explains its cause, or establishes universal staircase inferiority.
+
+Durable consolidated record: **EXPERIMENT_LOG.md**. Final sweep interpretation
+and completion verification are `CONCLUSION.md` and `COMPLETED.json` inside
+`results/graph_exact_distance_staircase_lr_sweep_20261105`; raw results, histories,
+configs, sources and checkpoints remain preserved. No experiment is queued.
+
+User requested tuning on Nov 1 and resumed on Nov 5. Preparation existed but
+no earlier LR worker was launched. Three focused tests now pass, including a
+tiny complete reference/fresh-trial run, reference preservation, validation-only
+selection and exact ties. Six real reference runs passed strict effective config,
+budget and selected-checkpoint checks before launch.
+
+Detached CUDA worker **PID 6277** launched via
+`python3 -u -m src.training.learning_rate_sweep`, config
+`configs/graph_exact_distance_staircase_lr_sweep.yaml`, output
+`results/graph_exact_distance_staircase_lr_sweep_20261105`.
+Log is the root path plus `.launch.log`; state is root `status.json`.
+**Do not duplicate the worker.** First fresh trial is width32/LR0.0003/seed0.
+
+Grid: widths **32 then 16**, learning rates **0.0001/0.0003/0.001/0.003/0.01**,
+seeds 0/1/2, 10,000 steps each. Thirty cells total, of which the six completed
+0.001 staircase cells from the harder comparison are immutable references;
+24 cells train fresh. Only LR changes in effective model/data/training configs.
+Keep four heads, 12 layers, shifts after layers 6–11, all six concat vectors
+jointly SIGReg-regularized at **0.03**, batch32, RoPE, CUDA BF16 and compilation.
+This is still the harder **one-hop** random-graph exact-distance task.
+
+Selection is **validation only**, separately per width: highest mean best
+validation accuracy over all three seeds; ties use lower mean validation CE at
+those selected checkpoints, then lower LR. A width gets a recommendation only
+after every candidate and seed completes. No test metrics are read and no test
+inference is performed. Tuning is exploratory following the original comparison.
+Baseline checkpoint SHA bindings, configs, source snapshots and hash guards are
+saved in the output. Changing live src during the run causes a source-guard
+failure at the next trial boundary. Preserve original results/checkpoints.
+Gaming-related slowdowns are accepted and do not justify stopping or retuning.
+
+## Completed: compiled harder one-hop comparison (2026-11-01)
+
+Verified complete: all 18 runs finished, status `complete`, active null.
+Three-seed mean test accuracies (width16 / width32): standard **50.00% /
+74.61%**; standard+SIGReg **60.42% / 98.70%**; staircase+joint SIGReg
+**49.48% / 55.92%**. Validation means respectively 53.45/76.95%,
+59.96/98.96%, 53.52/57.55%. Standard+SIGReg at width32 is the only group
+meeting >=95% validation in all three seeds. This experiment does NOT support
+staircase superiority: the regularized standard baseline clearly outperforms it
+under the tested protocol. Do not infer universal architecture limitations or
+a diagnosed cause. Full per-seed results and SD are in results.json/REPORT.md.
+No worker needs resuming and no two-hop run is queued.
+
+The user subsequently authorized starting the prepared sweep. Detached CUDA
+worker **PID 3660831** launched with config
+`configs/graph_exact_distance_harder_one_hop.yaml`, output
+`results/graph_exact_distance_harder_one_hop_10000_20261101`.
+Progress log is the root path plus `.launch.log`; normal `status.json` is
+written after the startup data audit. This supersedes the earlier rejected-launch
+notes below. **Do not duplicate the worker.** The one-hop grid is 18 fresh runs:
+widths 16/32, four heads, 12 layers, seeds 0/1/2, 10,000 steps, batch 32;
+standard, standard+SIGReg and staircase concat+SIGReg. Compilation is enabled
+for all variants. Staircase shifts after layers 6–11 and regularizes all six
+added vectors jointly at weight 0.03. No two-hop sweep is queued. Gaming-related
+slowdown is accepted; do not retune/restart/stop merely for slower throughput.
+
+## Harder dataset preparation and compiler verification history
+
+**Compiler optimization is complete and verified.** The trainer now supports
+`training.compile_mode: reduce-overhead`, using in-place `Module.compile` on
+individual Transformer blocks (Inductor, fullgraph=True, dynamic=False).
+Validation and checkpoint evaluation honor the same option; explicit CUDA-graph
+step boundaries are marked. Input checks, staircase transitions, SIGReg RNG,
+optimizer and normal checkpoint names remain outside the compiled region.
+The harder one/two-hop configs enable this option for every variant. Historical
+configs retain eager execution. No new sweep has started.
+
+CUDA BF16 microbenchmark, width16/4heads/12layers/batch32/length26, versus the
+already-cached eager code: standard **82.31→18.39 ms/step (4.48x)**;
+staircase+SIGReg **94.99→26.04 ms/step (3.65x)**. First cold forward/backward
+compile was 16.48s; the staircase reused kernels. Timings exclude data, validation
+and checkpoints, so full-sweep gains may be smaller. Compiled BF16 logits differ
+by at most 0.0078125 and gradient relative L2 error was 0.42–0.46%; do not claim
+bitwise equality versus eager execution.
+
+Real-data CUDA three-step uninterrupted/resumed checks passed for all three
+variants: exactly matching weights in these checks, identical sampler and SIGReg
+RNG states, unchanged checkpoint keys, and working compiled validation and
+checkpoint evaluation. Final regression suite: **61 tests, 59 passed, two CUDA
+unit skips**; actual CUDA/Inductor validation was separate. Evidence:
+`results/training_speed_20261101/COMPILE_REPORT.md`, `compile_results.json`,
+`compiled_trainer_validation.json`. The prepared 18-run compiled plan and source
+snapshot are archived separately as `prepared_plan_compiled.json` and
+`source_snapshot_compiled/` in the harder-data preparation root; initial eager
+snapshot/plan are preserved. No benchmark remains running.
+
+The user requested a harder dataset to assess staircase performance, then asked
+to speed up training. `GraphConfig.negative_mode: reachable_wrong_hop` now
+supports shortest-distance classification on random directed graphs. Both labels
+are reachable, share graph/source, and match target in/out degrees; NO has a
+different positive shortest distance. Multi-hop tasks exclude direct edges for
+both labels. This mode requires `family: random` and one fixed hop count per
+dataset, since no hop instruction is encoded. Historical default `unreachable`
+is preserved and regression-tested. It is shortest distance, not arbitrary
+length-k walks or unrestricted reachability.
+
+Prepared configs: `configs/graph_exact_distance_harder_one_hop.yaml` and its
+`two_hop` counterpart. Both use 12 vertices/24 edges/26 positions, splits
+4096/512/512, random order and training augmentation. Full audits at
+`results/graph_exact_distance_harder_20261101/` verify balanced paired labels,
+degree matching, disjoint labeled graph IDs, and wrong-distance labels. The
+reachability/component rule scores 50% on both tasks; direct-edge baseline is
+100% for one hop (legitimate task solution), 50% for two hops. PROTOCOL.md in
+that directory documents limitations, source snapshot and the prepared plan.
+
+The proposed first sweep is ONE HOP ONLY: widths 16/32, four heads, 12 layers,
+three seeds, 10,000 steps, three variants (18 runs): standard, standard+SIGReg,
+staircase concat+joint SIGReg. Staircase keeps shifts after layers 6–11 and
+regularizes all six added vectors at weight 0.03. Standard+SIGReg controls for
+regularization; the comparison does not isolate shifting from concat readout.
+The tiny three-variant end-to-end test and data/regression checks passed.
+Testing also fixed shift-start default normalization in historical resume and
+selected-checkpoint compute accounting. Source guards remain intact.
+
+**No harder-data sweep was started**: its CUDA launch was rejected by the user
+at the permission layer. Intended output was
+`results/graph_exact_distance_harder_one_hop_10000_20261101`. No PID returned.
+Do not claim it is running or launch it as part of speed benchmarking.
+
+## Training speed optimization (2026-11-01)
+
+`TransformerBlock` now caches constant RoPE tables and triangular causal masks
+per shape/device/dtype. Caches are bounded to one entry per block, cleared on
+device/dtype moves, absent from checkpoints, and consume no RNG. Positions,
+attention, initialization, SIGReg, optimizer, batch size and schedules are
+unchanged. Tests verify exact outputs/gradients, changing lengths, reuse,
+checkpoint compatibility and casting. CPU run: 41 tests, 39 passed and two CUDA
+unit tests skipped. Actual CUDA BF16 before/after correctness and timing is
+measured separately in `results/training_speed_20261101/benchmark_cache.py`;
+the archived original block is `transformer_block_before.py`. Results are in
+`benchmark_results.json`. This benchmark is not a new sweep and excludes data
+augmentation, validation and checkpoint I/O from its timings.
+
+Benchmark completed all six cases: **1.10–1.28× throughput**, or about 9–22%
+less model-training time per step, with exactly identical logits and parameter
+gradients in every case. Width-16 staircase: 110.06→91.20 ms/step; width-32
+staircase: 89.38→71.79 ms/step. Full measurements and limits: sibling REPORT.md.
+No benchmark remains running and no harder-data sweep was launched.
 
 ## Completed follow-up: width 8 with ONE head, one hop only (2026-11-01)
 

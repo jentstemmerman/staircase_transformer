@@ -1,5 +1,9 @@
 # Shifted Causal Transformer: initial implementation report
 
+Latest harder-graph comparison and staircase learning-rate tuning, including the
+negative result and final validation tables, are recorded in
+[EXPERIMENT_LOG.md](EXPERIMENT_LOG.md). This report retains the initial protocol.
+
 The implementation passes architecture and pipeline correctness tests. The initial held-out graph results do not demonstrate an SCT advantage. The experiments below validate software behavior and expose optimization and generalization limitations; they do not establish the research hypothesis.
 
 Follow-up experiments with training augmentation and structured graph inputs are recorded separately in [LEARNING_DIAGNOSTICS.md](LEARNING_DIAGNOSTICS.md). The tables in this report preserve the original experimental protocol.

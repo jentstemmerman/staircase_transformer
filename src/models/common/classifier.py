@@ -40,8 +40,20 @@ class TransformerClassifier(nn.Module):
         self.transformer = transformer
         c = transformer.config
         self.final_norm = nn.LayerNorm(c.d_model)
-        self.classifier = make_classifier(c.d_model, num_classes,
-                                          transformer.readout_slots.num_slots, c.readout_init)
+        if c.classifier_head not in ('linear', 'mlp'):
+            raise ValueError('classifier_head must be linear or mlp')
+        if type(c.classifier_hidden_dim) is not int or c.classifier_hidden_dim < 0:
+            raise ValueError('classifier_hidden_dim must be a nonnegative integer')
+        if c.classifier_head == 'linear':
+            self.classifier = make_classifier(c.d_model, num_classes,
+                                              transformer.readout_slots.num_slots, c.readout_init)
+        else:
+            if c.readout_init != 'random':
+                raise ValueError('MLP classifier requires readout_init=random')
+            hidden = c.classifier_hidden_dim or c.d_model
+            self.classifier = nn.Sequential(
+                nn.Linear(c.d_model * transformer.readout_slots.num_slots, hidden),
+                nn.GELU(), nn.Linear(hidden, num_classes))
 
     @classmethod
     def from_config(cls, config, vocab_size, num_classes, token_factors=None):
