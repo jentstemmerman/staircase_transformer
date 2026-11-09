@@ -14,6 +14,9 @@ class ModelConfig:
     scratchpad_tokens: int = 8
     shift_size: int = 1
     shift_init: str = 'copy'
+    # Append workspace without evicting original or earlier workspace slots.
+    # False preserves historical sliding-window configurations/checkpoints.
+    retain_input_slots: bool = False
     # Zero-based first block after which a shift is allowed.
     shift_start_layer: int = 0
     readout: str = 'last'
@@ -27,6 +30,6 @@ class ModelConfig:
     @classmethod
     def from_checkpoint(cls, config):
         # Checkpoints predating shift_init always inserted learned parameters.
-        return cls(**{'shift_init': 'learned', **config})
+        return cls(**{'shift_init': 'learned', 'retain_input_slots': False, **config})
 
 

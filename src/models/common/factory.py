@@ -7,7 +7,7 @@ def build_readout(config):
 
     if config.readout == 'concat':
         return ConcatReadoutSlots('concat', config.architecture, config.n_layers, config.shift_size,
-                                 config.shift_start_layer)
+                                 config.shift_start_layer, config.retain_input_slots)
     if config.readout == 'last':
         return LastSlotReadout()
     raise ValueError('readout must be last or concat')

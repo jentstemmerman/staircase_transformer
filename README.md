@@ -188,7 +188,7 @@ gradients; the new readout inherits the accumulated hidden state directly.
 Retained validity masks shift with their states and appended slots are valid.
 There is no shift after the final block. The default `model.readout: last`
 applies LayerNorm and classification to the rightmost final output.
-The input length is constant throughout SCT. New runs default to
+With the historical sliding policy, the input length is constant throughout SCT. New runs default to
 `model.shift_init: copy`, with no learned insertion parameters. To reproduce the
 original architecture, set `model.shift_init: learned`: its scratchpads are
 independent per transition and initialized with standard deviation 0.02 (or use
@@ -198,6 +198,62 @@ Old checkpoints without `shift_init` retain their original learned-slot behavior
 when evaluated, diagnosed, or resumed. Resume cannot switch insertion modes;
 use a new output directory to train the copy variant. Historical results in this
 repository used learned insertion and do not measure the copy variant.
+
+### Append-only staircase
+
+Set `model.retain_input_slots: true` to retain every original input slot and all
+previously added workspace slots through the final layer. Original slots keep
+their positions and continue to be updated by every causal Transformer block;
+they are not frozen embeddings. Eligible non-final layers still append
+`shift_size` states using the configured `shift_init: copy` or `learned` policy.
+For example `[A, B, C, D]` becomes `[A, B, C, D, D]` with one copied slot.
+No states are evicted, and no slot is appended after the final layer.
+
+With 30 original slots, four blocks and unit shifts starting after the first
+block, block lengths are `[30, 31, 32, 33]`. The concat readout still contains
+exactly three added vectors, all read after the final block; original input
+slots remain excluded. SIGReg continues to regularize those three raw vectors.
+Original PAD positions stay masked, while added slots are valid. RoPE uses the
+growing computational positions, leaving original positions unchanged. Causal
+masking means original slots cannot attend to newly appended slots on their
+right; appended slots can attend to all earlier valid slots.
+
+`retain_input_slots` defaults to false. Existing configs and checkpoints without
+the field preserve the historical sliding policy. Resume inherits a checkpoint's
+explicit policy when the caller omits it and rejects a policy change. New runs
+should use an explicit setting. The new
+`configs/function_application_append_width_sweep.yaml` selects append-only for
+the same 16/32/64-width, three-seed normal versus staircase + SIGReg comparison;
+no existing experiment config is changed. The normal causal baseline ignores
+this staircase-specific option. This preset is prepared, not automatically run.
+
+Compilation primes each block at its actual length, and FLOP estimates sum the
+individual block costs instead of treating all blocks as the maximum length.
+Run metadata records `block_sequence_positions` and `retain_input_slots`.
+Compiled blocks also report a bounded `compilation.cache_policy`. Each model
+setup resets Dynamo's cache so completed models do not consume later sweep
+models' variant budgets. The default per-code recompile allowance is
+`max(32, 8 * distinct_block_lengths + 8)`, with twice that allowance (at least
+64) for the accumulated code cache. This covers static train/evaluation,
+partial-batch, and cache-priming variants of growing sequences. For example,
+four append-only lengths receive limits 40/80; twelve layers with ten distinct
+delayed-growth lengths receive 88/176. Compilation remains fullgraph/static;
+the model does not fall back to eager execution when a limit is exceeded.
+
+Optional `training.compile_recompile_limit` and
+`training.compile_accumulated_recompile_limit` can increase these finite budgets,
+up to 4,096 and 8,192 respectively; values below the shape-derived defaults are
+rejected. Where supported, the per-code budget uses the public
+`torch.compile(recompile_limit=...)` API. Accumulated limits (and the per-code
+limit on older PyTorch versions) use a scoped Dynamo config patch around each
+compiled block call and restore the process settings afterward. This assumes
+the repository's sequential model execution; model setup/reset should not run
+while another thread is executing a compiled model. Budgets are recorded in
+checkpoints' associated run/evaluation metadata, not model parameter keys.
+Append-only therefore uses more attention compute and activation memory than
+the sliding version. Dense language modeling supports it too: original states
+retain their usual next-token targets, so no earlier prediction positions are
+lost; the final target is supplied once by the concat head.
 
 ### Compare SCT readouts
 
@@ -459,6 +515,127 @@ solely to additional training or data. This remains a restricted one-hop task.
 
 ## Benchmark families
 
+### Tiny Shakespeare language modeling pilot
+
+`src.training.tiny_shakespeare` compares the regular causal transformer,
+staircase concat, and staircase concat with per-example SIGReg on real text.
+It preserves the existing sequence readouts: each 128-character context predicts
+one following character. This is **not** dense all-position GPT training, and its
+throughput should not be compared directly with that protocol. All variants see
+the same sampled windows and use matched backbone initialization and last-slot
+head initialization. Concat heads have more parameters, recorded per run.
+
+Download the dataset once, then run:
+
+```bash
+mkdir -p results/data/tiny_shakespeare
+curl -fL https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt \
+  -o results/data/tiny_shakespeare/input.txt
+python3 -u -m src.training.tiny_shakespeare \
+  --output results/tiny_shakespeare_pilot --detach
+# Small pipeline check without GPU:
+python3 -m src.training.tiny_shakespeare \
+  --output results/tiny_shakespeare_smoke --device cpu --smoke
+```
+
+The default is a single-seed GPU BF16 pilot, width 64, four layers, dropout 0.1,
+batch 128, 5,000 updates per variant. Raw text is split contiguously 90/5/5
+before windowing. A vocabulary built from training text reserves ID 0 for
+padding; the prediction head contains only actual characters. Validation NLL,
+bits per character, perplexity and accuracy use the same 4,096 sampled windows
+at every evaluation. The test section is not evaluated. Uniform and training
+unigram baselines are saved separately. Single-seed results are exploratory.
+
+Outputs include `train.log`, `REPORT.md`, `comparison.json`, per-run histories,
+best-validation and resumable final checkpoints, and `sample.txt` generated
+from a training prompt at temperature 0.8 using the best validation checkpoint.
+Source snapshots, dataset hashes, split offsets and validation window indices
+are retained. Resume an interrupted experiment with the same command plus
+`--resume`; config and dataset must match. Detached launch output goes to the
+separate `<output>.launch.log`; the active training log is `<output>/train.log`.
+Plot completed validation histories with `python3 -m src.analysis.tiny_shakespeare
+--results results/tiny_shakespeare_pilot` (PNG, SVG and exact plot data).
+
+For dense supervision, use `--config configs/tiny_shakespeare_dense.yaml` with a
+fresh output directory. `DenseLanguageModel` preserves the final-context API
+used for generation and adds `dense_forward(tokens)` for training. The regular
+transformer predicts at all 128 input positions using its shared output head.
+Staircase has a separate LayerNorm/linear head for surviving earlier original
+states, plus its existing concat head for the final target. With three shifts,
+it produces 124 earlier predictions and one final prediction per window.
+After S discarded slots, final state j predicts original token j+S+1; this
+alignment excludes future-token leakage. The last surviving original state is
+excluded from the earlier head so the final target is supervised exactly once.
+Dense contexts must be unpadded and longer than the number of discarded slots.
+
+The prediction loss is the mean over available targets, plus weighted SIGReg
+on raw added slots when enabled. Both heads train the shared backbone. Head
+initialization matches the regular head while preserving its RNG stream.
+`train_nll` is the dense mean; `train_final_nll` isolates the final target.
+Validation checkpoint selection and primary BPC always use the same final-context
+target, while dense/earlier validation losses are separate diagnostics. Dense
+averages cover different positions across models and are not the primary comparison.
+Reports include parameter counts, targets/window and synchronized training time;
+plots show BPC against updates and training seconds, including compilation but
+excluding validation and sampling. This remains a matched-step pilot, not an
+equal-compute experiment. The default dense config uses one seed and 5,000 updates.
+
+### Synthetic classification tasks
+
+- **Repeated function application:** `data.task: function_application` presents
+  every row of a finite lookup table, an explicit start symbol, and an application
+  count. The target is the final symbol f^k(start), not a binary reachability label.
+  `configs/function_application.yaml` uses 12 symbols and counts 1/2/3, with
+  9,216 training / 1,152 validation examples, balanced separately over every
+  (count, answer) combination. Complete lookup tables are hash-partitioned across
+  splits, independently of query and serialization. Default `single_cycle`
+  tables prevent fixed points/short cycles; `permutation` and `random_function`
+  families are also available. Single-cycle counts must be smaller than the
+  symbol count. `training_augmentation` reshuffles rows only; no answers or
+  intermediate chains are provided as input or auxiliary supervision. The token
+  grammar is `TABLE (source destination)* START symbol APPLY count ANSWER`.
+  Input symbol IDs and count IDs use separate ranges; output classes are symbols.
+  `max_applications` fixes the count vocabulary across configurations. Each base
+  example uses a distinct table; small symbol universes limit feasible split sizes.
+
+  Run the initial normal causal / staircase concat comparison with:
+
+  ```bash
+  python3 -u -m src.training.function_application_study \
+    --config configs/function_application.yaml \
+    --output results/function_application_pilot --detach
+  # Small CPU pipeline check:
+  python3 -m src.training.function_application_study \
+    --output results/function_application_smoke --device cpu --smoke
+  ```
+
+  The pilot uses width 64, four blocks, matched backbone/last-head initialization,
+  no SIGReg, seed 0 and 3,000 updates per model. Final validation accuracy is
+  primary, including separate accuracy for each application count; best-checkpoint
+  validation is secondary. No test inference. It saves raw-token label and split
+  audits, illustrative computation chains, source snapshots, checkpoints and a
+  report. Its active training log is `<output>.log`, covering both models.
+  Use `--resume` with the same configuration after interruption. The generic
+  classifier trainer/evaluator also supports this task directly.
+
+  `configs/function_application_regularized_30000.yaml` provides the longer
+  three-variant comparison: normal, staircase, and staircase + per-example
+  SIGReg (weight 0.03, 1,024 projections), 30,000 fresh updates each. Use it with
+  the same study command and a new output directory. Only the regularized
+  staircase receives the penalty; all three share data, initialization and the
+  longer cosine schedule. The regularizer acts on raw added slot vectors.
+
+  `configs/function_application_width_sweep.yaml` runs 18 fresh GPU trials:
+  embedding widths 16/32/64, FFN widths 64/128/256, seeds 0/1/2, normal versus
+  staircase + per-example SIGReg, 30,000 updates each. Use the same study command
+  with this config and a new output directory. Data/depth/heads/optimizer and
+  regularizer settings remain fixed. The report updates after each completed
+  trial with mean/sample-SD scores by width and application count; automatic
+  `width_sweep.png`/`.svg` figures and `comparison.json` summarize completed seeds.
+  A final audit checks full budgets, paired sampler states and recorded sources.
+  Checkpoints are saved every 1,000 steps; `--resume` continues an interrupted
+  sweep with its original config and source. The worker runs all trials
+  sequentially and records progress in `status.json` and `<output>.log`.
 - **Graph:** fixed edge count, positive/negative query pairs on each identical
   graph. Sources are identical and target in/out degrees match exactly. Positive
   shortest paths have the requested hop count; negative queries are unreachable
@@ -554,6 +731,25 @@ data produces no query-position figure. Recall runs supply that data here.
 
 ## Later experiments
 
+Train one hop first, then initialize two-hop graph training from each model's
+best one-hop validation checkpoint:
+
+```bash
+python3 -u -m src.training.hop_transfer --config configs/graph_one_to_two_hop.yaml \
+  --output results/graph_one_to_two_hop
+```
+
+This compares normal causal last-slot and append-only staircase concat with
+per-example SIGReg, using three matched seeds and 10,000 updates per stage.
+Both use width 64 and 12 layers; staircase appends after blocks 6 through 11.
+Stage two transfers all model weights, restarts AdamW and warmup/cosine, and
+preserves source checkpoints. Reachable wrong-distance negatives make this an
+exact shortest-distance task. The report includes held-out one-hop accuracy,
+two-hop accuracy before/after fine-tuning, and one-hop retention afterward.
+Graph-hash split partitioning also separates train/test across hop stages.
+`status.json` tracks progress; `REPORT.md` and `summary.json` update after each
+completed pair. `--steps` and `--seeds` override the default budgets.
+
 `configs/baseline.yaml` specifies 8 blocks, width 256, 8 heads, MLP width 1024,
 input length 128, AdamW, warmup/cosine, and batch size 32. It has not been trained
 here. `configs/scaling.yaml` describes an opt-in depth/length/width grid:
@@ -568,6 +764,7 @@ For length 64, fewer than 31 edges are required; the baseline graph needs 67
 tokens. Configure a compatible graph (for example 24 vertices/edges) before
 running that length. Scaling changes must preserve this serialization constraint.
 Shared scratchpads, zero initialization, and shifts larger than one are available
-through model options and tested. Retained-input access, gated compression,
+through model options and tested. Append-only retained-input access is supported
+through `retain_input_slots`; gated compression,
 full arithmetic generation, learned probes, general random-graph training,
 exact-total-parameter matching, and GPU scaling studies remain future work.

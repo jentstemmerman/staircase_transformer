@@ -17,7 +17,7 @@ from src.benchmarks import make_dataset
 from src.benchmarks.graph_reachability import collate
 from src.models import ModelConfig, TransformerClassifier
 from .evaluation import evaluate
-from .metrics import flop_estimate, parameter_count, sequence_positions
+from .metrics import flop_estimate, parameter_count, sequence_positions, sequence_lengths
 from .sigreg import make_regularizer
 from .compilation import compile_transformer_blocks, begin_compiled_step
 
@@ -91,7 +91,8 @@ def training_examples(dataset, indices, step, batch_size, seed):
     return [dataset[index] for index in indices]
 
 
-def train(config, output, resume=None, stop_after=None, extend_to=None, stopping_rule=None):
+def train(config, output, resume=None, stop_after=None, extend_to=None, stopping_rule=None,
+          initialize_from=None):
     """Resume exactly, or explicitly extend a completed run at its terminal LR.
 
     stop_after interrupts without changing the planned budget or schedule.
@@ -99,7 +100,11 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
     duration, optimizer state, and sampling/RNG streams.
     stopping_rule optionally returns a reason from validation history; it stops
     after saving the current checkpoint without altering the planned schedule.
+    initialize_from loads only compatible model weights for a new task stage,
+    resetting optimizer, schedule, counters and RNG streams; records provenance.
     """
+    if initialize_from is not None and (resume is not None or extend_to is not None):
+        raise ValueError('Weight initialization cannot be combined with resume or extension')
     config = copy.deepcopy(config)
     checkpoint = torch.load(resume, map_location='cpu', weights_only=False) if resume else None
     config['model'].setdefault('shift_init',
@@ -114,6 +119,8 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
     if checkpoint is not None and 'shift_start_layer' in checkpoint['config']['model']:
         config['model'].setdefault('shift_start_layer',
                                   checkpoint['config']['model'].get('shift_start_layer', 0))
+    if checkpoint is not None and 'retain_input_slots' in checkpoint['config']['model']:
+        config['model'].setdefault('retain_input_slots', checkpoint['config']['model']['retain_input_slots'])
     t = config['training']
     regularizer_weight, regularizer = make_regularizer(t.get('regularizer'))
     if extend_to is not None:
@@ -147,6 +154,26 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
     model = TransformerClassifier.from_config(ModelConfig(**config['model']), datasets['train'].vocab_size,
                                   datasets['train'].num_classes,
                                   getattr(datasets['train'], 'token_factors', None)).to(device)
+    initialization = None
+    if initialize_from is not None:
+        source_path = Path(initialize_from)
+        source = torch.load(source_path, map_location='cpu', weights_only=False)
+        if ModelConfig.from_checkpoint(source['config']['model']) != model.config:
+            raise ValueError('Weight initialization requires identical model configurations')
+        # Hop changes preserve token/label meanings; reject encoding changes even
+        # when their embedding tensors happen to have the same shape.
+        source_data, target_data = (copy.deepcopy(c['data']) for c in (source['config'], config))
+        for settings in (source_data, target_data):
+            for key in ('hops', 'applications', 'train_size', 'validation_size', 'test_size', 'seed'):
+                settings.pop(key, None)
+        if source_data != target_data:
+            raise ValueError('Weight initialization requires matching data encoding and task settings')
+        model.load_state_dict(source['model'], strict=True)
+        initialization = {'checkpoint': str(source_path.resolve()),
+                          'sha256': hashlib.sha256(source_path.read_bytes()).hexdigest(),
+                          'source_step': source['state']['step'],
+                          'source_data': source['config']['data'],
+                          'optimizer_reset': True, 'schedule_reset': True}
     if regularizer is not None and model.transformer.readout_slots.num_slots < regularizer.min_slots:
         raise ValueError(f'{type(regularizer).__name__} requires at least '
                          f'{regularizer.min_slots} readout slots')
@@ -191,6 +218,8 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
         saved_config['model'].setdefault('readout_init', 'random')
         if 'shift_start_layer' in config['model']:
             saved_config['model'].setdefault('shift_start_layer', 0)
+        if 'retain_input_slots' in config['model']:
+            saved_config['model'].setdefault('retain_input_slots', False)
         if extend_to is not None:
             saved_config['training']['steps'] = extend_to
             saved_config['training'].setdefault('schedule_steps', previous_steps)
@@ -218,6 +247,8 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
         if not (output / 'best.pt').exists() and best_source.exists():
             import shutil
             shutil.copyfile(best_source, output / 'best.pt')
+    if initialization is not None:
+        state['initialization'] = initialization
     if regularizer is not None:
         state.setdefault('regularizer_loss_sum', 0.0)
         state.setdefault('total_loss_sum', 0.0)
@@ -230,16 +261,22 @@ def train(config, output, resume=None, stop_after=None, extend_to=None, stopping
                 'name': torch.cuda.get_device_name(device) if device.type == 'cuda' else 'CPU',
                 'parameters': parameter_count(model), 'fingerprints': fingerprints,
                 'sequence_positions': sequence_positions(model, config['data'].get('sequence_length', 128)),
+                'block_sequence_positions': sequence_lengths(model, config['data'].get('sequence_length', 128)),
+                'retain_input_slots': model.config.retain_input_slots,
                 'step_cost': cost, 'planned_steps': steps,
                 'flop_method': 'dense matmul algorithmic estimate; backward=2*forward; not measured hardware FLOPs'}
     if compilation['enabled']:
         hardware['compilation'] = compilation
+    if 'initialization' in state:
+        hardware['initialization'] = state['initialization']
     if regularizer is not None:
         hardware['regularizer'] = t['regularizer']
         hardware['flop_method'] += '; includes regularizer projection, excludes trigonometry/reductions'
     write_json(output / 'run.json', hardware)
     augmented = getattr(datasets['train'].config, 'training_augmentation', False)
     augmentation = 'query+edge_order' if augmented else 'off'
+    if augmented and config['data'].get('task') == 'function_application':
+        augmentation = 'table_row_order'
     if augmented and config['data'].get('query_resampling') is not None:
         augmentation = '+'.join(name for name, key in
                                 (('query', 'query_resampling'), ('edge_order', 'edge_order_shuffling'))
@@ -403,10 +440,12 @@ def evaluate_checkpoint(checkpoint_path, split='test', data_overrides=None, outp
             saved_config['model'].setdefault('readout', 'last')
             saved_config['model'].setdefault('readout_init', 'random')
             saved_config['model'].setdefault('shift_start_layer', 0)
+            saved_config['model'].setdefault('retain_input_slots', False)
         if last_config == selected_config and last['fingerprints'] == checkpoint['fingerprints']:
             consumed = last['state']
     result = {'architecture': config['model']['architecture'], 'seed': config['training'].get('seed', 0),
               'shift_init': model.config.shift_init,
+              'retain_input_slots': model.config.retain_input_slots,
               'readout': model.config.readout,
               'readout_init': model.config.readout_init,
               'n_layers': model.config.n_layers, 'parameters': parameter_count(model),

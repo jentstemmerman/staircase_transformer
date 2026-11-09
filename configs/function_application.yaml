@@ -1,0 +1,40 @@
+model:
+  architecture: shifted
+  readout: concat
+  readout_init: last_slot
+  d_model: 64
+  n_heads: 4
+  d_ff: 256
+  n_layers: 4
+  dropout: 0.0
+  position: rope
+  shift_size: 1
+  shift_init: copy
+data:
+  task: function_application
+  seed: 1729
+  n_symbols: 12
+  family: single_cycle
+  applications: [1, 2, 3]
+  max_applications: 8
+  train_size: 9216
+  validation_size: 1152
+  test_size: 1152
+  sequence_length: 30
+  order: random
+  training_augmentation: true
+training:
+  device: cuda
+  cpu_threads: 1
+  compile_mode: reduce-overhead
+  seed: 0
+  steps: 3000
+  batch_size: 128
+  lr: 0.001
+  warmup_steps: 100
+  eval_every: 500
+  checkpoint_every: 500
+  weight_decay: 0.01
+  grad_clip: 1.0
+study:
+  seeds: [0]

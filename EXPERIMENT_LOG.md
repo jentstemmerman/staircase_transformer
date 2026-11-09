@@ -434,3 +434,331 @@ classes;largest answer share7.13–8.15%,so no constant-answer collapse.
 Accuracy is still low;non-query shortcut baselines have not been measured.
 All nine full budgets/configs/metrics verified. No test inference or new job.
 Artifacts:`results/recall_three_variant_gpu_20261107`.
+
+## 2026-11-07: Tiny Shakespeare language modeling pilot
+
+User requested a more conventional test, suggesting Tiny Shakespeare. Added a
+separate next-character runner preserving existing sequence readouts: one target
+after each 128-character context, rather than dense GPT all-position training.
+Regular causal, copied staircase concat, and staircase concat + per-example
+SIGReg (weight 0.03, 1,024 projections). Width 64, four layers/heads, FFN 256,
+RoPE, dropout 0.1, matched last-slot initialization, AdamW LR 0.001 with warmup
+and cosine decay, batch 128, 5,000 updates each, seed 0. This is an exploratory
+single-seed pilot, not an established architecture advantage.
+
+Karpathy char-rnn Tiny Shakespeare: 65 actual characters, reserved PAD input
+ID 0 excluded from output classes. Raw contiguous 90/5/5 splits before making
+windows; 1,003,854 training characters. Same training starts and 4,096 fixed
+validation windows across variants. No test inference. Validation baseline BPC:
+uniform 6.0224, training-unigram 4.8263. Saves hashes, source snapshot, split
+offsets, validation starts, per-run parameters/timing, histories, resumable
+checkpoints, and samples at temperature 0.8 from best validation checkpoints.
+
+Five new tests passed, including exact interrupted/resumed CPU training with
+dropout and per-example SIGReg; combined model/SIGReg/LM checks: 44 tests,
+two skipped.
+Actual three-step CPU and compiled CUDA BF16 smoke tests passed for all variants.
+Full GPU pilot launched detached, PID 113422. Active training log:
+`results/tiny_shakespeare_pilot_20261107/train.log`; separate launch log:
+`results/tiny_shakespeare_pilot_20261107.launch.log`. No completed pilot results
+claimed at launch. Config: `configs/tiny_shakespeare.yaml`.
+
+Tiny Shakespeare pilot training completed all 15,000 planned updates. Final
+validation BPC: regular 2.83556, staircase 2.81718, staircase + SIGReg 2.74823.
+All best validation checkpoints were at step 5,000. Every model beat the
+training-unigram baseline (4.82627 BPC); SIGReg led in this one-seed pilot.
+This is not evidence of a robust architecture advantage. Regular backbone/head
+has 208,513 parameters; concat models have 216,833. Training seconds, including
+compilation but excluding validation/sampling: 58.23, 57.02, 74.81 respectively.
+`integrity_audit.json` verifies step counts, identical final sampler states
+across all variants, and unchanged recorded source/snapshot hashes. No test
+inference. `validation_bpc.png` / `.svg` and exact `plot_data.json` were produced
+with `src.analysis.tiny_shakespeare`. All three runs, final sample generation,
+and the combined report completed successfully. Samples show dialogue-like
+formatting and partial word patterns, but remain largely incoherent.
+
+## 2026-11-07: dense two-head staircase language modeling
+
+User proposed separate earlier-token and final staircase prediction heads,
+then explicitly authorized a Tiny Shakespeare GPU comparison with the normal
+transformer. Implemented `DenseLanguageModel` and `training.objective: dense`.
+Normal uses its shared head at all 128 positions. Staircase reads surviving
+original states with a separate LayerNorm/linear head, plus its existing concat
+head for the final target: 124 earlier + one final prediction with three shifts.
+State j after S discarded slots predicts original token j+S+1; the final target
+is not duplicated. Mean prediction CE over available targets + weighted
+per-example SIGReg on raw added slots. Both heads train the backbone.
+No extra transformer blocks. Existing final-only mode remains the default.
+
+Seven new tests cover target counts/alignment, no future-token dependency under
+perturbations or embedding gradients (including delayed/multi-slot/learned
+shifts), head/backbone gradients, initialization/RNG matching, final-context
+validation, invalid contexts, and exact interrupted/resumed CPU training with
+dropout and SIGReg. Focused regression suite: 61 tests, two skipped. All three
+variants passed actual CPU and compiled CUDA BF16 three-step smoke tests.
+
+Fresh full GPU pilot: `configs/tiny_shakespeare_dense.yaml`, seed 0, 5,000 updates
+per variant. Other model/data/optimizer settings match the previous pilot.
+Primary validation and checkpoint selection use the same final-context target;
+dense validation losses are separate diagnostics over different position sets.
+Report records parameters, targets/window and training time. Plots include both
+updates and synchronized training seconds (compilation included, evaluation and
+sampling excluded). Matched-step pilot, not an equal-compute experiment.
+Active training log: `results/tiny_shakespeare_dense_pilot_20261107/train.log`.
+Separate launch log: `results/tiny_shakespeare_dense_pilot_20261107.launch.log`.
+
+All three dense runs completed 5,000 updates on RTX 4070 Ti SUPER / BF16.
+Final-context validation BPC: normal 2.117224, two-head staircase 2.539567,
+two-head staircase + SIGReg 2.648837. Training seconds including compilation,
+excluding evaluation/sampling: 61.725, 66.326, 84.398 respectively. Normal has
+208,513 parameters; staircase variants have 221,186. Total supervised targets:
+81.92 million for normal, 80 million for each staircase variant. The normal
+transformer leads on the common final-context metric and training time in this
+single-seed matched-step pilot. SIGReg 0.03 worsens the final-context staircase
+score here, reversing the ordering from the final-only pilot. No tuning or test
+inference performed. Earlier/dense losses are diagnostic over different
+position distributions; they must not replace the common final-context score.
+
+Audit confirms final steps, identical final sampler states, matching source
+snapshot/live recorded files, and exactly the same dataset hashes and validation
+window indices as the final-only pilot. Curves against updates and training time
+are saved as `validation_bpc.png`/`.svg`, with exact data in `plot_data.json`.
+The implementation, regression checks, all three GPU runs, final 400-character
+samples, and combined report completed successfully. No training worker remains
+active for this comparison.
+
+## 2026-11-07: repeated function application benchmark
+
+User requested a lookup-table task computing f^k(start), with example
+0->3->4->1 for three applications. Implemented `function_application` in the
+shared classification pipeline, an exact solver, decoder, and matched normal
+causal versus staircase concat pilot runner. The user's exact example passes
+solver and token round-trip tests. No intermediate-target supervision.
+
+Default tables: random single cycles on 12 symbols, avoiding fixed points/short
+cycles; explicit application-count token, counts 1/2/3; 9,216 training and 1,152
+validation examples, exactly balanced across (count, answer). Full lookup tables
+are hash-partitioned independently of start/count/order; one query per distinct
+table. Training augmentation only reshuffles rows. Arbitrary total functions,
+unrestricted permutations, zero applications, and repeated orderings are also
+supported explicitly. Separate input ranges for symbols and application counts.
+
+Six new tests passed; benchmark/training regression suite: 27 tests passed.
+Checks cover exact raw labels, all three splits, balanced strata, deterministic
+ordering/augmentation, other families, invalid inputs, initialization matching,
+end-to-end training and resumed comparisons. Actual compiled CUDA BF16 six-step
+smoke passed for normal and staircase. Corrected the generic trainer's printed
+augmentation name to table_row_order for this task.
+
+Launched fresh GPU pilot, PID 145392, seed 0, width 64, four blocks/heads,
+FFN 256, RoPE, no dropout/SIGReg, matched last-slot initialization, 3,000 updates
+per model, batch 128, AdamW LR 0.001, warmup/cosine. Same data and sampler;
+normal last-slot versus staircase concat. Final validation and count strata are
+primary; best validation secondary. No test inference. Config:
+`configs/function_application.yaml`. Artifacts:
+`results/function_application_pilot_20261107`; active training log:
+`results/function_application_pilot_20261107.log`. Audits include raw decoded
+example tables and computation chains. Single-seed exploratory comparison.
+
+Repeated-function pilot completed both full 3,000-update budgets. Final held-out
+validation: normal 28.39% overall; staircase 11.37%. Accuracy by applications:
+normal k=1 65.10%, k=2 11.72%, k=3 8.33%; staircase k=1 13.80%, k=2 11.46%,
+k=3 8.85%. Each stratum contains 384 examples; uniform chance is 8.33%.
+The normal one-application control learns, but neither model demonstrates
+reliable three-application reasoning at this short budget. No architecture
+advantage is established by a single seed. No tuning or test inference.
+
+Parameters: normal 202,508, staircase 204,044. Training seconds including
+compilation, excluding evaluation/checkpoint I/O: 48.90 and 45.81; cached
+compilation affects this ordering, so it is not a steady-state speed benchmark.
+Final integrity audit verifies step counts, data fingerprints, identical final
+sampler states and unchanged source/snapshot hashes. Both last/best validation
+evaluations and the combined report completed; status is complete. Artifacts
+include `comparison.png`/`.svg` and a reproducible `plot_results.py` script.
+
+## 2026-11-07: regularized function application with tenfold budget
+
+User clarified that staircase requires the regularizer and authorized ten times
+the training budget. Added a fresh matched 30,000-update comparison: normal,
+unregularized staircase control, and staircase + per-example SIGReg weight 0.03,
+1,024 projections, 17 knots. Fresh runs preserve a matched 30,000-step cosine
+schedule; the 3,000-step pilot remains unchanged. Other model/data/optimizer
+settings are unchanged; evaluation/checkpoints every 1,000 updates. One seed.
+
+Seven function-task tests pass, including regularizer assignment, matched
+initialization across all three variants, and actual regularized CPU training.
+All three also passed six-step compiled CUDA BF16 smoke tests, with a nonzero
+regularizer loss confirmed. Dataset audits match the previous pilot exactly;
+all three backbone and last-head-slice initialization hashes match each other.
+
+Fresh GPU worker PID 161073 runs the three variants sequentially. Config:
+`configs/function_application_regularized_30000.yaml`. Active training log:
+`results/function_application_regularized_30000_20261107.log`; artifacts:
+`results/function_application_regularized_30000_20261107`.
+Final validation and per-application strata are primary; no test inference.
+
+The 30,000-update three-variant function-application comparison completed all
+90,000 planned updates. Final validation overall: normal 40.10%, staircase
+38.19%, staircase + per-example SIGReg 43.14%. All three score 100% on one
+application. Two applications: 11.98%, 7.55%, 19.53%, respectively. Three
+applications: 8.33%, 7.03%, 9.90%, respectively, versus uniform chance 8.33%.
+Best validation overall: 40.97%, 41.23%, 44.36%. SIGReg helps the staircase in
+this seed, especially at two applications, but three applications remain near
+chance. Regularized training accuracy approaches 100% while held-out accuracy
+is 43.14% and validation CE grows to 7.70: substantial overfitting persists.
+No multi-seed advantage established and no test inference or new run launched.
+Final integrity audit verifies full budgets, identical sampled-index RNG states
+and dataset fingerprints, unchanged recorded source/snapshot hashes, and the
+actual per-example SIGReg configuration. Status is complete; report and audit
+are in `results/function_application_regularized_30000_20261107`.
+
+## 2026-11-07: overnight reduced-width function-application sweep
+
+User approved the proposed width sweep, stated ample training budget, and
+requested unattended execution while asleep. Launched 18 fresh GPU runs:
+width/FFN 16/64, 32/128, 64/256; seeds 0/1/2; normal causal last-slot versus
+staircase concat + per-example SIGReg. 30,000 updates each, 540,000 total.
+Depth four, heads four, batch 128, LR 0.001, warmup/cosine, no dropout, same
+12-symbol single-cycle tables and counts 1/2/3, row-order augmentation, SIGReg
+weight 0.03 / 1,024 projections / 17 knots. Only embedding/FFN dimensions vary
+across width groups. Every architecture pair shares initialization and sampling
+within its width/seed. Width-64 reference runs are fresh, not reused pilots.
+
+Nine focused tests passed, including plan dimensions/counts, all nine paired
+initialization audits, an eight-run CPU sweep, per-width mean/sample-SD
+aggregation, and resumed comparisons. Actual six-step compiled CUDA BF16 smoke
+passed normal and regularized staircase at all three requested widths; automatic
+reports/PNG/SVG plots and final sampler/source audits completed for the smoke.
+Full sweep preparation verifies 18 planned trials, exact dataset-audit equality
+with the earlier 30,000-step pilot, and all nine matched initialization pairs.
+
+Detached GPU worker PID 176238 is running sequentially. Config:
+`configs/function_application_width_sweep.yaml`. Active training log:
+`results/function_application_width_sweep_20261107.log`. Artifacts/status:
+`results/function_application_width_sweep_20261107`.
+Worker automatically updates REPORT.md, comparison.json and width_sweep.png/svg
+after every completed trial; saves checkpoints every 1,000 updates; and writes a
+final integrity audit for complete budgets, paired sampler states and source
+hashes. Primary metric is final held-out validation with per-count strata;
+no test inference. Source hashes are checked between runs and at completion:
+keep source files unchanged while this worker is active. If interrupted, resume
+with the same config/output and --resume --detach. No other GPU study launched.
+
+## 2026-11-08: overnight width sweep completed
+
+All 18 runs completed 30,000 updates (540,000 total). Final validation mean ±
+sample SD across three seeds: width16 normal 11.52% ±1.62 points, staircase+
+SIGReg 11.49% ±1.37; width32 normal 39.96% ±0.84, staircase+SIGReg 19.97% ±5.97;
+width64 normal 51.36% ±17.35, staircase+SIGReg 45.86% ±4.56. Smaller widths did
+not improve this recipe; width16 struggles even with a single application.
+Width32 normal solves one application, while regularized staircase remains weak.
+
+At width64, two-application means are 42.19% normal and 27.52% regularized
+staircase. Normal seed1 solves two applications (100%), while seeds0/2 score
+10.16%/16.41%: the mean advantage is strongly seed-sensitive. Regularized
+staircase beats normal overall in two of three width64 pairs, but loses the
+remaining pair by much more. Three-application means remain weak: 11.89% normal,
+10.07% regularized staircase at width64, versus uniform chance8.33%.
+This does not establish a consistent staircase advantage or robust three-step
+reasoning. No new training or test inference was launched for the update.
+
+Final automatic integrity audit passes: 18 full budgets, matching paired sampler
+states, dataset fingerprints and unchanged recorded sources. Status complete;
+REPORT.md, comparison.json and width_sweep.png/svg available in
+`results/function_application_width_sweep_20261107`. Active/completed training
+log: `results/function_application_width_sweep_20261107.log`.
+
+## 2026-11-08: append-only staircase implementation
+
+User explicitly requested another agent to implement a staircase that keeps
+all original token slots through the final layer while adding states at the end.
+Delegated implementation to append_only_staircase and independently reviewed it.
+New `model.retain_input_slots: true` preserves original and previously added
+slots, positions and validity masks; every state continues updating each block.
+Copied/learned insertion and delayed shifts remain supported. There is no
+eviction and no append after the final block. With 30 inputs/four blocks, lengths
+are 30/31/32/33, while concat/SIGReg still read exactly the three added vectors.
+
+Default false preserves historical sliding configs/checkpoints. Resume inherits
+an explicit checkpoint policy and rejects switching it. Added per-block length
+metadata, summed actual-layer FLOPs, per-block compilation cache priming, and
+dense LM alignment (all original targets survive). New prepared config:
+`configs/function_application_append_width_sweep.yaml`. Original experiment
+configs/results remain unchanged. No full scientific training sweep launched.
+
+Agent validation: 65 focused tests, two skipped, all others passed. Nine new
+append tests cover preserved prefix states, original-stream equivalence to
+normal causal at every layer, padding, copied gradients, learned insertion,
+no eviction with deep/multi-slot growth, readout history, dense causality,
+compute accounting, compilation and checkpoint policy. Parent independently
+verified compiled CPU training with dropout + SIGReg and exact checkpoint
+resume (including omitted-policy inheritance). An actual historical staircase
+checkpoint produces bit-identical CPU logits with current and archived source.
+Logs: `results/append_only_integration_20261108.log` and
+`results/append_only_integration_20261108/regression.log`.
+
+First multi-width CUDA smoke exposed a Dynamo recompile-limit failure after
+width16; failed artifacts preserved at
+`results/function_application_append_gpu_smoke_20261108`. Agent fixed this with
+model-boundary compiler resets and finite shape-derived per-model budgets,
+using public per-call recompile_limit where available and scoped/restored
+legacy/accumulated limits. Fullgraph/static compilation remains enabled; no
+eager or CPU fallback. Three added cache regressions cover deep delayed growth,
+train/eval/partial batches, sequential widths, very low globals, restoration,
+legacy fallback and bounded overrides. Compiler metadata records cache policy.
+
+Fresh v2 compiled CUDA BF16 smoke completed all six normal/append-staircase+
+SIGReg width16/32/64 trials (six updates each), including validation, checkpoints
+and plots. Parent audited every staircase's [30,31,32,33] lengths, true
+retention policy, CUDA BF16, fullgraph compilation, and unchanged sources.
+Active/completed smoke log:
+`results/function_application_append_gpu_smoke_v2_20261108.log`.
+
+## 2026-11-08: one-hop pretraining followed by two-hop graph transfer
+
+User requested normal and staircase graph models trained first on one hop,
+then using those weights to train on two hops. Added `hop_transfer` runner and
+`configs/graph_one_to_two_hop.yaml`: width64, 12 blocks, three seeds0/1/2,
+10,000 updates per stage (120,000 total). Normal uses causal last-slot;
+staircase uses retained-input append-only concat and per-example SIGReg0.03.
+Staircase appends after blocks6..11; block lengths26x6,27,28,29,30,31,32.
+Graph data:12 vertices,24 edges,4096/512/512 examples, random edge order and
+query/edge augmentation, exact shortest-distance labels with degree-matched
+reachable wrong-distance negatives. Both models receive matched datasets.
+
+Each seed's best one-hop validation checkpoint initializes all weights in
+its own two-hop model. AdamW, warmup/cosine schedule, counters and RNG streams
+restart for stage two. Source checkpoints remain untouched. Trainer records
+source path, SHA256, step and data configuration in stage-two checkpoints and
+run metadata, and rejects model/encoding changes or mixing initialization
+with exact resume. Reports include one-hop test accuracy, two-hop test before
+and after fine-tuning, and one-hop retention after fine-tuning. Checkpoint
+selection uses validation only; graph-hash splits prevent cross-stage leakage.
+
+Validation: nine transfer/trainer tests passed; modified encoding-rejection
+test rechecked (two transfer tests passed). Full 12-layer compiled CUDA BF16
+smoke completed both stages of both variants, two updates each, at
+`results/graph_one_to_two_hop_gpu_smoke_20261108`. Full experiment launched
+in persistent GPU session67037 at `results/graph_one_to_two_hop_20261108`; log:
+`results/graph_one_to_two_hop_20261108.log`. `status.json` records progress;
+`REPORT.md` and `summary.json` update after each completed model/seed pair.
+No full-run scientific results available at launch.
+
+Full run completed successfully. Held-out test results (one-hop / two-hop
+before transfer training / two-hop after / one-hop retention after) were:
+normal seed0 97.46/50.20/48.44/47.85%, seed1
+96.29/49.41/72.66/48.05%, seed2 70.12/48.44/47.07/53.12%; staircase+SIGReg
+seed0 100.00/50.00/50.98/48.63%, seed1 100.00/50.00/48.44/51.76%, seed2
+100.00/50.20/49.41/49.80%. Mean two-hop test was normal 56.05% ±14.39
+points versus staircase+SIGReg 49.61% ±1.28 (sample SD, n=3). Only normal
+seed1 learned two-hop reliably (72.27% best validation, 72.66% test); all
+other selected checkpoints tested between47.07% and50.98%. Staircase seed2's
+late validation rise to56.25% did not transfer to its test split (49.41%),
+consistent with validation selection noise rather than robust learning.
+
+One-hop pretraining was highly reliable for staircase+SIGReg (100% test in
+all seeds), while normal was seed-sensitive (mean87.96%, seed2 70.12%). Before
+two-hop fine-tuning every run was at chance. After two-hop fine-tuning, one-hop
+accuracy also returned to chance for both variants, showing catastrophic
+forgetting. Thus one-hop pretraining did not yield a consistent two-hop
+solution, and this experiment provides no staircase transfer advantage.

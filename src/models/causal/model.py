@@ -13,7 +13,8 @@ class CausalTransformer(Transformer):
         super().__init__(config, vocab_size, token_factors)
         self.readout_slots = LastSlotReadout()
 
-    def forward(self, tokens, trace=False):
+    def forward(self, tokens, trace=False, return_states=False):
+        """Optionally return (readout, final states) for dense language modeling."""
         x, valid = self.embed(tokens)
         inputs, outputs = [], []
         for block in self.blocks:
@@ -23,4 +24,6 @@ class CausalTransformer(Transformer):
             if trace:
                 outputs.append(x)
         selected = self.readout_slots(x)
+        if return_states:
+            selected = (selected, x)
         return (selected, {'inputs': inputs, 'outputs': outputs}) if trace else selected

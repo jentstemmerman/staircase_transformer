@@ -6,7 +6,7 @@ from ..common.readouts import LastSlotReadout
 
 
 class ShiftedLastTransformer(Transformer):
-    """Shift after non-final causal blocks and read the final rightmost slot."""
+    """Slide or append after non-final blocks, then read the rightmost slot."""
 
     def __init__(self, config, vocab_size, token_factors=None):
         if (config.architecture, config.readout) != ('shifted', 'last'):

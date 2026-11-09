@@ -17,11 +17,15 @@ class AddedSlotHistory:
     returns an empty selection with shape [batch, 0, width].
     """
 
-    def __init__(self):
+    def __init__(self, retain_input_slots=False):
+        self.retain_input_slots = retain_input_slots
         self.surviving = 0
         self.evicted = []
 
     def before_shift(self, states, shift_size):
+        if self.retain_input_slots:
+            self.surviving += shift_size
+            return
         length = states.shape[1]
         if shift_size > length:
             raise ValueError('shift_size exceeds sequence length')
@@ -38,7 +42,8 @@ class AddedSlotHistory:
 class ConcatReadoutSlots(nn.Module):
     """Collect each added slot's last processed state in insertion order."""
 
-    def __init__(self, mode, architecture, n_layers, shift_size, shift_start_layer=0):
+    def __init__(self, mode, architecture, n_layers, shift_size, shift_start_layer=0,
+                 retain_input_slots=False):
         if mode != 'concat':
             raise ValueError("ConcatReadoutSlots requires mode='concat'")
         super().__init__()
@@ -47,12 +52,15 @@ class ConcatReadoutSlots(nn.Module):
         if shift_size < 1:
             raise ValueError('shift_size must be positive')
         self.mode = mode
+        if type(retain_input_slots) is not bool:
+            raise ValueError('retain_input_slots must be Boolean')
+        self.retain_input_slots = retain_input_slots
         if not 0 <= shift_start_layer < n_layers - 1:
             raise ValueError('concat readout requires at least one shift')
         self.num_slots = (n_layers - 1 - shift_start_layer) * shift_size
 
     def new_history(self):
-        return AddedSlotHistory()
+        return AddedSlotHistory(self.retain_input_slots)
 
     def forward(self, states, history=None):
         slots = history.finish(states)
